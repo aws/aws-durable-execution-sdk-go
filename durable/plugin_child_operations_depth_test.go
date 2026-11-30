@@ -551,6 +551,69 @@ func TestPluginChildOperationsDepthChangeMaps(t *testing.T) {
 	}
 }
 
+// TestPluginChildOperationsDepthEndMap asserts that the Operations map of
+// OnInvocationEnd omits the operations beyond the bound and marks the
+// operations at the bound with ChildrenOmitted. The map has two sources,
+// and the test covers both. The invocation payload delivers two nested
+// child contexts. The handler enters them again and runs a step in the
+// inner one and a step at the top level, and the client returns each step
+// in its checkpoint response.
+func TestPluginChildOperationsDepthEndMap(t *testing.T) {
+	ops := []wireOperation{
+		lifecycleExecOp(),
+		contextOp("1", "", OperationSubTypeRunInChildContext, "outer", "STARTED", nil),
+		contextOp("1-1", "1", OperationSubTypeRunInChildContext, "mid", "STARTED", nil),
+	}
+	fn := func(ctx Context, _ string) (string, error) {
+		if _, err := RunInChildContext(ctx, "outer", func(c Context) (string, error) {
+			return RunInChildContext(c, "mid", func(c Context) (string, error) {
+				return Step(c, "deep", func(StepContext) (string, error) { return "d", nil })
+			})
+		}); err != nil {
+			return "", err
+		}
+		return Step(ctx, "top", func(StepContext) (string, error) { return "t", nil })
+	}
+
+	for _, tc := range []struct {
+		depth       int
+		want        []string
+		wantOmitted []string
+	}{
+		{-1, []string{"", "deep", "mid", "outer", "top"}, nil},
+		{0, []string{"", "outer", "top"}, []string{"", "outer", "top"}},
+		{1, []string{"", "mid", "outer", "top"}, []string{"mid"}},
+		{2, []string{"", "deep", "mid", "outer", "top"}, []string{"deep"}},
+	} {
+		t.Run(fmt.Sprintf("depth=%d", tc.depth), func(t *testing.T) {
+			rec := &endInfoRecorder{}
+			opts := []HandlerOption{withTestPlugins(rec.plugin()), withLambdaAPI(stepEchoClient{})}
+			if tc.depth >= 0 {
+				opts = append(opts, WithPluginChildOperationsDepth(tc.depth))
+			}
+			resp, err := Wrap(fn, opts...)(makePluginContext(), makePluginPayload(t, "arn:test:depth", "tok1", ops))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPluginResponseStatus(t, resp, invocationSucceeded)
+
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			var names []string
+			for _, info := range rec.end.Operations {
+				names = append(names, info.Name)
+				if got, want := info.ChildrenOmitted, slices.Contains(tc.wantOmitted, info.Name); got != want {
+					t.Errorf("Operations[%q].ChildrenOmitted = %v, want %v", info.Name, got, want)
+				}
+			}
+			sort.Strings(names)
+			if !slices.Equal(names, tc.want) {
+				t.Errorf("Operations = %v, want %v", names, tc.want)
+			}
+		})
+	}
+}
+
 // TestCheckpointedOperationDepth asserts the depth walk over the wire
 // parent chain, including a parent the state does not hold, and that the
 // walk stops at the limit: a chain longer than the limit reports the limit.
