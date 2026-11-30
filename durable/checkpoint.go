@@ -484,9 +484,17 @@ type queuedStart struct {
 // The START is queued before the call returns, so a future the handler
 // never awaits still records its START: the handler returns after the
 // call, and terminateAtQueueEnd sends every request queued before it.
+//
+// A START nobody waits for takes the invocation's lifetime, as in
+// checkpointNoWait. Otherwise a child-context body that returns would
+// cancel it while it is queued, and a later AtLeastOnceAsync SUCCEED of
+// the same step would be sent without it.
 func (cp *checkpointer) queueStart(ctx context.Context, update OperationUpdate, wait bool) (*queuedStart, error) {
 	if cp.terminated.Load() {
 		return nil, errCheckpointTerminated
+	}
+	if !wait && cp.invocationCtx != nil {
+		ctx = newNoWaitContext(ctx, cp.invocationCtx)
 	}
 	p := cp.submit(ctx, []OperationUpdate{update}, false)
 	if !wait {

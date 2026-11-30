@@ -115,6 +115,35 @@ func asyncStepValue(ctx durable.Context, name, value string) (string, error) {
 		durable.WithSemantics(durable.AtLeastOnceAsync))
 }
 
+// A StepAsync START queued in a wrapped child body is sent before its
+// SUCCEED, even when the body returns, and its context is cancelled, while
+// both are still queued.
+func TestAtLeastOnceAsyncStepAsyncStartInWrappedChildIsSent(t *testing.T) {
+	c := newCtxHoldClient(updateNamed("pre", durable.OperationActionSucceed))
+	done := invokeWith(t, func(ctx durable.Context, _ struct{}) (string, error) {
+		if _, err := asyncStepValue(ctx, "pre", "p"); err != nil {
+			return "", err
+		}
+		// The pre SUCCEED call is held, so the child's START and SUCCEED queue
+		// behind it until the child body has returned.
+		return durable.RunInChildContext(ctx, "child", func(cctx durable.Context) (string, error) {
+			c.releaseAfterBodyReturns(t, cctx)
+			return durable.StepAsync(cctx, "a", func(durable.StepContext) (string, error) { return "A", nil },
+				durable.WithSemantics(durable.AtLeastOnceAsync)).Result(cctx)
+		})
+	}, c, wrapChildContextPlugin())
+
+	if got := <-done; got != "SUCCEEDED" {
+		t.Fatalf("status = %s, want SUCCEEDED; recorded %v, errors %v", got, c.recorded(), c.errs)
+	}
+	rec := c.recorded()
+	startA := slices.Index(rec, "a:START")
+	succeedA := slices.Index(rec, "a:SUCCEED")
+	if startA < 0 || succeedA < startA {
+		t.Fatalf("recorded %v: want a:START before a:SUCCEED", rec)
+	}
+}
+
 // A queued async SUCCEED in a wrapped child body is sent, in order, after
 // the body returns.
 func TestAtLeastOnceAsyncSucceedInWrappedChildIsSent(t *testing.T) {
