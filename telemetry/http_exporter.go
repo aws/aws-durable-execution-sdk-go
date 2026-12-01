@@ -25,7 +25,8 @@ type HTTPExporterConfig struct {
 	URL string
 
 	// Client is the HTTP client used for requests. If nil, a default
-	// client with Timeout is used.
+	// client with Timeout is used. Export calls can overlap, so the
+	// client must be safe for concurrent use.
 	Client HTTPDoer
 
 	// Headers are added to every request (e.g. Authorization).

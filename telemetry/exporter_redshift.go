@@ -30,6 +30,8 @@ type RedshiftDataAPI interface {
 // Fire-and-forget: does NOT poll for statement completion.
 type RedshiftExporter struct {
 	// API is the underlying Redshift Data API client. Required.
+	// Export calls can overlap, so the client must be safe for concurrent
+	// use.
 	API RedshiftDataAPI
 
 	// WorkgroupName selects Serverless mode. Mutually exclusive with

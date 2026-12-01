@@ -93,12 +93,14 @@ changes. Each new invocation replays checkpointed results, so it calls the
 per-invocation lock. So a transform should return quickly and must not block.
 
 Each invocation waits for its own in-flight on-change dispatches before its final
-emission. It does not wait for another invocation's dispatches. Shared exporters
-can receive overlapping `Export` and `Flush` calls from different invocations.
-This change does not add a shared scheduler or establish a complete exporter
-concurrency contract. Invocation-local records alone do not make an exporter or
-its dependencies concurrency-safe. Exporter concurrency and scheduling remain
-separate follow-up work.
+emission. It does not wait for another invocation's dispatches.
+
+One exporter value serves every invocation that the factory serves. The plugin
+does not serialize exporter calls across invocations. So when invocations run at
+the same time in one process, `Export` and `Flush` calls on one exporter can
+overlap. Each invocation has its own record, but that alone does not make an
+exporter safe. An exporter must be safe for concurrent use. So must each
+dependency that it calls, such as a client, a writer, or a naming function.
 
 ## Configuration
 
@@ -282,6 +284,11 @@ The plugin dispatches records to all configured exporters concurrently. Each
 exporter's errors are swallowed independently (never failing the execution or
 affecting other exporters). If no exporters are configured, a single
 `LambdaLogExporter` is used by default.
+
+Calls on one exporter can overlap when invocations run at the same time in one
+process. So each client, writer, or function that you pass to an exporter must
+be safe for concurrent use. See
+[Invocation lifetime and concurrency](#invocation-lifetime-and-concurrency).
 
 ### LambdaLog (default)
 
@@ -505,6 +512,11 @@ Optional interfaces an exporter may additionally implement:
 - `Flusher` - flush buffered data before the invocation returns.
 - `SizeLimiter` - opt into size-based truncation with a `MaxRecordSizeBytes() int` method.
 - `RenderingSizeLimiter` - `SizeLimiter` plus a `Render(Record) ([]byte, error)` method for format-aware size checking.
+
+An exporter must be safe for concurrent use. The plugin does not serialize
+`Export` and `Flush` calls across invocations. So when invocations run at the
+same time in one process, these calls can overlap on one exporter. Guard any
+state that `Export` or `Flush` writes, for example with a `sync.Mutex`.
 
 ```go
 type MyExporter struct{}

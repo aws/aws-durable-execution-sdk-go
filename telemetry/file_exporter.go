@@ -18,7 +18,8 @@ type FileExporterConfig struct {
 	Dir string
 
 	// FileNamer returns the filename (without directory) for a given
-	// record. If nil, DefaultFileNamer is used.
+	// record. If nil, DefaultFileNamer is used. Export calls can overlap,
+	// so the function must be safe for concurrent use.
 	FileNamer func(record *Record) string
 
 	// OperationsFormat controls how operations are rendered in the JSON

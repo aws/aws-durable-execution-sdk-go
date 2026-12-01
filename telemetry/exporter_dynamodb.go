@@ -34,6 +34,8 @@ type DynamoDBAPI interface {
 // call (only the latest state is kept).
 type DynamoDBExporter struct {
 	// API is the underlying DynamoDB client. Required.
+	// Export calls can overlap, so the client must be safe for concurrent
+	// use.
 	API DynamoDBAPI
 
 	// TableName is the target table. Required.

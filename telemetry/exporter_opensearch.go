@@ -22,7 +22,8 @@ const DefaultMaxRecordSizeBytesOpenSearch = 10 * 1024 * 1024
 // new document — downstream queries can aggregate by executionArn.
 type OpenSearchExporter struct {
 	// Client is the HTTP client used for requests. If nil,
-	// http.DefaultClient is used.
+	// http.DefaultClient is used. Export calls can overlap, so the client
+	// must be safe for concurrent use.
 	Client HTTPDoer
 
 	// Endpoint is the cluster's base URL, e.g.
