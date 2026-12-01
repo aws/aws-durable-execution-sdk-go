@@ -454,7 +454,7 @@ Each JSON value becomes the matching DynamoDB attribute type:
 So `input`, `output`, and `operationsByName` are `M` attributes when the value
 is an object. A reader can address a nested value by its document path. Each
 attribute and each map key has the name it has in the record. Such a name can
-be a DynamoDB reserved word. So name each path segment through
+be a DynamoDB reserved word. In this case, name that path segment through
 `ExpressionAttributeNames`. The following `GetItem` call is one example. It
 reads `orderId` from the `input` attribute:
 
