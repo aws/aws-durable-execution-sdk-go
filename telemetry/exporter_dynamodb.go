@@ -31,8 +31,7 @@ type DynamoDBAPI interface {
 // array. A JSON object becomes an M attribute, an array an L, a string an S,
 // a number an N, a boolean a BOOL, and null a NULL. So input, output, and
 // operationsByName are M attributes when the value is an object, and a
-// reader can address a nested value by its document path, for example
-// operationsByName.increment.count.
+// reader can address a nested value by its document path.
 //
 // Partition key value is the record's ExecutionArn. Sort key value (when
 // present) is the record's EmittedAt timestamp in the record's own
