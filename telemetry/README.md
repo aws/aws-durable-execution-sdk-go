@@ -430,10 +430,9 @@ Each JSON value becomes the matching DynamoDB attribute type:
 | null | `NULL` |
 
 So `input`, `output`, and `operationsByName` are `M` attributes when the value
-is an object. A reader can address a nested value by its document path, for
-example `operationsByName.increment.count`. A number keeps the digits of the
-record JSON. If DynamoDB rejects a number, `PutItem` fails and `Export`
-returns that error.
+is an object. A reader can address a nested value by its document path. A
+number keeps the digits of the record JSON. If DynamoDB rejects a number,
+`PutItem` fails and `Export` returns that error.
 
 Partition key (`pk` by default) is the execution ARN. Sort key (`sk` by default)
 is the EmittedAt timestamp. Set `SortKeyField` to `telemetry.NoSortKey` to disable
