@@ -465,10 +465,9 @@ out, err := ddbClient.GetItem(ctx, &dynamodb.GetItemInput{
         "pk": &ddbtypes.AttributeValueMemberS{Value: executionArn},
         "sk": &ddbtypes.AttributeValueMemberS{Value: emittedAt},
     },
-    ProjectionExpression: aws.String("#input.#orderId"),
+    ProjectionExpression: aws.String("#input.orderId"),
     ExpressionAttributeNames: map[string]string{
-        "#input":   "input",
-        "#orderId": "orderId",
+        "#input": "input",
     },
 })
 ```
