@@ -452,9 +452,11 @@ Each JSON value becomes the matching DynamoDB attribute type:
 | null | `NULL` |
 
 So `input`, `output`, and `operationsByName` are `M` attributes when the value
-is an object. A reader can address a nested value by its document path. The
-following `GetItem` call is one example. It reads `orderId` from the `input`
-attribute and names each path segment through `ExpressionAttributeNames`:
+is an object. A reader can address a nested value by its document path. Each
+attribute and each map key has the name it has in the record. Such a name can
+be a DynamoDB reserved word. So name each path segment through
+`ExpressionAttributeNames`. The following `GetItem` call is one example. It
+reads `orderId` from the `input` attribute:
 
 ```go
 out, err := ddbClient.GetItem(ctx, &dynamodb.GetItemInput{
