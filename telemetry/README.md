@@ -452,8 +452,26 @@ Each JSON value becomes the matching DynamoDB attribute type:
 | null | `NULL` |
 
 So `input`, `output`, and `operationsByName` are `M` attributes when the value
-is an object. A reader can address a nested value by its document path. A
-number keeps the digits of the record JSON. If DynamoDB rejects a number,
+is an object. A reader can address a nested value by its document path. The
+following `GetItem` call is one example. It reads `orderId` from the `input`
+attribute and names each path segment through `ExpressionAttributeNames`:
+
+```go
+out, err := ddbClient.GetItem(ctx, &dynamodb.GetItemInput{
+    TableName: aws.String("durable-execution-telemetry"),
+    Key: map[string]ddbtypes.AttributeValue{
+        "pk": &ddbtypes.AttributeValueMemberS{Value: executionArn},
+        "sk": &ddbtypes.AttributeValueMemberS{Value: emittedAt},
+    },
+    ProjectionExpression: aws.String("#input.#orderId"),
+    ExpressionAttributeNames: map[string]string{
+        "#input":   "input",
+        "#orderId": "orderId",
+    },
+})
+```
+
+A number keeps the digits of the record JSON. If DynamoDB rejects a number,
 `PutItem` fails and `Export` returns that error.
 
 Partition key (`pk` by default) is the execution ARN. Sort key (`sk` by default)
