@@ -27,8 +27,6 @@ const DefaultEventBridgeSource = "software.amazon.lambda.durable.telemetry"
 // rendered record JSON per OperationsFormat.
 type EventBridgeExporter struct {
 	// API is the underlying EventBridge client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API EventBridgeAPI
 
 	// EventBusName is the target event bus. Defaults to "default" when

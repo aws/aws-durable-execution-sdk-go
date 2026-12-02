@@ -30,8 +30,6 @@ type RDSDataAPI interface {
 // emitted_at, status, record_json.
 type RDSExporter struct {
 	// API is the underlying RDS Data API client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API RDSDataAPI
 
 	// ResourceArn is the target Aurora cluster's ARN. Required.

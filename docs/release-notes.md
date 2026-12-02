@@ -12,10 +12,9 @@ another invocation's calls. So when invocations run at the same time in one
 process, `Export` and `Flush` calls on one exporter can overlap.
 
 The documentation of `Exporter` and `Flusher` now requires an implementation
-to be safe for concurrent use. The same requirement applies to each value that
-you pass to a built-in exporter: the `API` client of the AWS exporters, the
-`Client` of `HTTPExporterConfig` and `OpenSearchExporter`, the `FileNamer` of
-`FileExporterConfig`, and the `Writer` of `LambdaLogExporter`.
+to be safe for concurrent use. The telemetry README states the same
+requirement for each client, writer, or function that you pass to an
+exporter.
 
 ### Changed: the telemetry plugin reads operations from checkpoints only
 

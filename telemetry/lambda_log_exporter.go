@@ -18,8 +18,7 @@ import (
 // So the format is fixed and has no option, as for CloudWatchLogsExporter.
 type LambdaLogExporter struct {
 	// Writer overrides the default destination (os.Stdout). Primarily
-	// for tests. Export calls can overlap, so the writer must be safe for
-	// concurrent use.
+	// for tests.
 	Writer io.Writer
 
 	// MaxSizeBytes overrides DefaultMaxRecordSizeBytesLog. Left at zero,

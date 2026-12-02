@@ -35,8 +35,6 @@ type CloudWatchLogsAPI interface {
 // whose name is "charge". So the format is fixed and has no option.
 type CloudWatchLogsExporter struct {
 	// API is the underlying CloudWatch Logs client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API CloudWatchLogsAPI
 
 	// LogGroupName is the target log group. Required.

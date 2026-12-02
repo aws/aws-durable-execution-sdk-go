@@ -30,8 +30,6 @@ type SQSAPI interface {
 // enabling SQS message filtering without body parsing.
 type SQSExporter struct {
 	// API is the underlying SQS client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API SQSAPI
 
 	// QueueURL is the target queue. Required. A ".fifo" suffix switches

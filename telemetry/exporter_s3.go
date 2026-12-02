@@ -41,8 +41,6 @@ type S3API interface {
 // new one each time.
 type S3Exporter struct {
 	// API is the underlying S3 client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API S3API
 
 	// Bucket is the target S3 bucket. Required.

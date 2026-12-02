@@ -25,8 +25,6 @@ type FirehoseAPI interface {
 // calls into a single S3 object.
 type FirehoseExporter struct {
 	// API is the underlying Firehose client. Required.
-	// Export calls can overlap, so the client must be safe for concurrent
-	// use.
 	API FirehoseAPI
 
 	// DeliveryStreamName is the target delivery stream. Required.
