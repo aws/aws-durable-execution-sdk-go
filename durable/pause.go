@@ -4,11 +4,13 @@
 package durable
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 
 	smithy "github.com/aws/smithy-go"
 )
@@ -21,17 +23,47 @@ const pauseReasonMaxLength = 1024
 // returns when the execution has closed or is already paused.
 const pauseConflictErrorCode = "ResourceConflictException"
 
+// StepPauseInfo describes the step attempt after which the SDK paused the
+// durable execution. The SDK passes it to the hook set with [WithOnPause]
+// or [WithSubmitterOnPause]. A minor release may add fields; construct it
+// with keyed fields.
+//
+// EXPERIMENTAL: this type is experimental and may be changed or
+// removed in future releases.
+type StepPauseInfo struct {
+	// ExecutionArn identifies the paused durable execution. Pass it to the
+	// Lambda ResumeDurableExecution API to resume the execution.
+	ExecutionArn string
+
+	// StepName is the name of the step, or "" for an unnamed step.
+	StepName string
+
+	// StepID is the step's wire ID: the operation ID in the execution
+	// history and the ID that [OperationHookInfo] reports.
+	StepID string
+
+	// Attempt is the 1-based number of the failed attempt.
+	Attempt int
+
+	// Err is the error that failed the attempt.
+	Err error
+}
+
 // pauseAfterRetry pauses the durable execution after the RETRY of attempt
 // of the step id was recorded. It reports whether the pause request
 // succeeded. Then the checkpointer is halted with errSuspendExecution, so
 // the invocation ends with PENDING whatever the handler does next, as
 // after a checkpoint response without a token.
 //
+// After a successful request it runs onPause, when set, with cause as the
+// error of the attempt, and returns once onPause returns. The invocation
+// waits for onPause before it responds; see pauseHooks.
+//
 // It reports false, and requests nothing, when the step's batch branch was
 // abandoned, or when the client does not implement [ExecutionPauser]. It
 // reports false after a failed request too, which it logs as a warning.
-// The step then waits for its retry as usual.
-func pauseAfterRetry(ec *execContext, id, name string, attempt int) bool {
+// The step then waits for its retry as usual, and onPause does not run.
+func pauseAfterRetry(ec *execContext, id, name string, attempt int, cause error, onPause func(context.Context, StepPauseInfo) error) bool {
 	// A branch abandoned by its batch records nothing that belongs to the
 	// batch result, so it must not pause the execution.
 	if ec.abandon.abandoned() {
@@ -40,6 +72,12 @@ func pauseAfterRetry(ec *execContext, id, name string, attempt int) bool {
 	pauser, ok := ec.checkpointer.client.(ExecutionPauser)
 	if !ok {
 		return false
+	}
+	// The hook is counted before the pause request. So the invocation,
+	// which may end as soon as the checkpointer halts, sees it running.
+	if onPause != nil {
+		ec.checkpointer.pauseHooks.start()
+		defer ec.checkpointer.pauseHooks.done()
 	}
 	wireID := hashID(id)
 	_, err := pauser.PauseExecution(ec, PauseExecutionInput{
@@ -52,7 +90,81 @@ func pauseAfterRetry(ec *execContext, id, name string, attempt int) bool {
 		return false
 	}
 	ec.checkpointer.halt(errSuspendExecution)
+	if onPause != nil {
+		runPauseHook(ec, id, name, attempt, onPause, StepPauseInfo{
+			ExecutionArn: ec.executionArn,
+			StepName:     name,
+			StepID:       wireID,
+			Attempt:      attempt,
+			Err:          cause,
+		})
+	}
 	return true
+}
+
+// runPauseHook calls onPause with info. An error or a panic of onPause is
+// logged as a warning and does not change the outcome: the execution
+// stays paused.
+func runPauseHook(ec *execContext, id, name string, attempt int, onPause func(context.Context, StepPauseInfo) error, info StepPauseInfo) {
+	err := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("durable: OnPause hook panicked: %v", r)
+			}
+		}()
+		return onPause(ec.Context, info)
+	}()
+	if err != nil {
+		ec.operationLogger(id, name, attempt).WarnContext(ec, fmt.Sprintf(
+			"The OnPause hook of step %q failed after the pause that followed attempt %d. The execution stays paused. Error: %v",
+			stepLabel(name, info.StepID), attempt, err))
+	}
+}
+
+// pauseHooks counts the OnPause hooks that run in one invocation. The
+// invocation waits until none runs before it responds, so a hook finishes
+// before Lambda freezes or ends the invocation.
+type pauseHooks struct {
+	mu      sync.Mutex
+	running int
+	// idle is closed when running drops to zero. A new channel is made
+	// each time running rises from zero.
+	idle chan struct{}
+}
+
+// start counts one more running hook.
+func (p *pauseHooks) start() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.running == 0 {
+		p.idle = make(chan struct{})
+	}
+	p.running++
+}
+
+// done counts one fewer running hook.
+func (p *pauseHooks) done() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.running--
+	if p.running == 0 {
+		close(p.idle)
+	}
+}
+
+// wait blocks until no hook runs, or until ctx is done.
+func (p *pauseHooks) wait(ctx context.Context) {
+	p.mu.Lock()
+	if p.running == 0 {
+		p.mu.Unlock()
+		return
+	}
+	idle := p.idle
+	p.mu.Unlock()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
 }
 
 // pauseClientToken returns the ClientToken of the pause request after

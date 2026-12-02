@@ -108,6 +108,48 @@ func WithStepSubType(subType string) StepOption {
 	return stepOptionFunc(func(o *stepOptions) { o.subType = subType })
 }
 
+// WithOnPause sets a hook that runs after the step paused the durable
+// execution. A step pauses when its retry decision sets
+// [RetryDecision.Pause]. The hook receives the execution ARN, the step,
+// and the failed attempt. So the hook can, for example, send the execution
+// ARN to an Amazon SQS queue, and a consumer of that queue later calls the
+// Lambda ResumeDurableExecution API:
+//
+//	durable.Step(ctx, "charge", charge,
+//		durable.WithRetry(durable.MustNewRetryStrategy(durable.RetryConfig{PauseEvery: 3})),
+//		durable.WithOnPause(func(ctx context.Context, info durable.StepPauseInfo) error {
+//			_, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
+//				QueueUrl:    aws.String(queueURL),
+//				MessageBody: aws.String(info.ExecutionArn),
+//			})
+//			return err
+//		}))
+//
+// EXPERIMENTAL: this function is experimental and may be changed or
+// removed in future releases.
+//
+// The hook runs only after the PauseDurableExecution call succeeded. It
+// does not run when the decision does not pause, when the pause call
+// fails, when the [ExecutionClient] does not implement [ExecutionPauser],
+// or when the decision does not retry. The step and the invocation wait
+// for the hook. Then the invocation ends with PENDING.
+//
+// When the hook returns an error or panics, the SDK logs a warning and the
+// execution stays paused. The error does not fail the step or the
+// execution.
+//
+// The hook is not checkpointed, and it does not run on replay. It runs at
+// most once per pause. When the invocation fails or times out while the
+// hook runs, the work of the hook can be lost. So for a signal that must
+// not be lost, also consume the EventBridge "Durable Execution Status
+// Change" event with status PAUSED. The time of the hook counts toward the
+// function timeout. The ctx the hook receives ends with the invocation.
+// The execution role needs permission for every call the hook makes, for
+// example sqs:SendMessage.
+func WithOnPause(fn func(ctx context.Context, info StepPauseInfo) error) StepOption {
+	return stepOptionFunc(func(o *stepOptions) { o.onPause = fn })
+}
+
 type stepOptions struct {
 	retry     RetryStrategy
 	serdes    Serdes
@@ -116,6 +158,9 @@ type stepOptions struct {
 	// subType is the [WithStepSubType] value while the options are
 	// applied, and the resolved subtype once resolveStepOptions returns.
 	subType string
+
+	// onPause is the [WithOnPause] hook, or nil.
+	onPause func(context.Context, StepPauseInfo) error
 }
 
 // resolveStepOptions applies opts over the defaults and resolves the
@@ -686,8 +731,8 @@ func failStep[O any](ec *execContext, id, name, subType string, cause error, tra
 // mayPause reports whether the step body failed in this invocation. Only
 // then does a decision with Pause set pause the execution: after the RETRY
 // checkpoint returns, settleStepFailure asks the client to pause and, when
-// the request succeeds, ends the invocation with PENDING. See
-// pauseAfterRetry.
+// the request succeeds, runs the [WithOnPause] hook and ends the invocation
+// with PENDING. See pauseAfterRetry.
 func settleStepFailure[O any](ec *execContext, id, name string, options stepOptions, cause error, trace []string, attempt int, mayPause bool) (O, error) {
 	var zero O
 
@@ -721,7 +766,7 @@ func settleStepFailure[O any](ec *execContext, id, name string, options stepOpti
 
 	// The RETRY is recorded, so the pause cannot take the place of this
 	// step's last saved checkpoint.
-	if mayPause && decision.Pause && pauseAfterRetry(ec, id, name, attempt) {
+	if mayPause && decision.Pause && pauseAfterRetry(ec, id, name, attempt, cause, options.onPause) {
 		return zero, errSuspendExecution
 	}
 

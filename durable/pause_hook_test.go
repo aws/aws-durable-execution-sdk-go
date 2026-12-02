@@ -1,0 +1,218 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package durable
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// pauseHookRecorder is an OnPause hook that records its calls in the
+// events of a retryFake, so a test sees the hook's place among the
+// checkpoint and pause calls.
+type pauseHookRecorder struct {
+	fake  *retryFake
+	mu    sync.Mutex
+	calls []StepPauseInfo
+}
+
+func (r *pauseHookRecorder) hook(_ context.Context, info StepPauseInfo) error {
+	r.mu.Lock()
+	r.calls = append(r.calls, info)
+	r.mu.Unlock()
+	r.fake.mu.Lock()
+	r.fake.events = append(r.fake.events, "hook")
+	r.fake.mu.Unlock()
+	return nil
+}
+
+func (r *pauseHookRecorder) recorded() []StepPauseInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]StepPauseInfo(nil), r.calls...)
+}
+
+// failingStepWith is failingStep with extra step options.
+func failingStepWith(strategy RetryStrategy, opts ...StepOption) Handler[string, string] {
+	return func(ctx Context, _ string) (string, error) {
+		return Step(ctx, "s", func(sc StepContext) (string, error) {
+			if sc.Attempt() == 1 {
+				return "", errors.New("transient")
+			}
+			return "ok", nil
+		}, append([]StepOption{WithRetry(strategy)}, opts...)...)
+	}
+}
+
+func TestStepOnPauseRunsAfterPause(t *testing.T) {
+	fake := &pausingFake{retryFake: &retryFake{readyAfterRetry: true}}
+	rec := &pauseHookRecorder{fake: fake.retryFake}
+	resp, _ := runPauseHandler(t, fake, stepPayload(`""`), failingStepWith(pauseOnFirst, WithOnPause(rec.hook)))
+	if want := `{"Status":"PENDING"}`; resp != want {
+		t.Errorf("response = %s, want %s", resp, want)
+	}
+	events, _ := fake.recorded()
+	if got, want := strings.Join(events, ","), "checkpoint:START,checkpoint:RETRY,pause,hook"; got != want {
+		t.Errorf("events = %s, want %s", got, want)
+	}
+	calls := rec.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("hook calls = %d, want 1", len(calls))
+	}
+	info := calls[0]
+	if info.ExecutionArn != "arn:test" || info.StepName != "s" || info.StepID != hashID("1") || info.Attempt != 1 {
+		t.Errorf("info = %+v, want arn:test, s, %s, attempt 1", info, hashID("1"))
+	}
+	if info.Err == nil || info.Err.Error() != "transient" {
+		t.Errorf("info.Err = %v, want transient", info.Err)
+	}
+}
+
+func TestStepOnPauseUnnamedStep(t *testing.T) {
+	fake := &pausingFake{retryFake: &retryFake{}}
+	rec := &pauseHookRecorder{fake: fake.retryFake}
+	runPauseHandler(t, fake, stepPayload(`""`), func(ctx Context, _ string) (string, error) {
+		return Step(ctx, "", func(StepContext) (string, error) {
+			return "", errors.New("transient")
+		}, WithRetry(pauseOnFirst), WithOnPause(rec.hook))
+	})
+	calls := rec.recorded()
+	if len(calls) != 1 || calls[0].StepName != "" || calls[0].StepID != hashID("1") {
+		t.Errorf("hook calls = %+v, want one with no name and ID %s", calls, hashID("1"))
+	}
+}
+
+func TestStepOnPauseNotRunWithoutPause(t *testing.T) {
+	tests := []struct {
+		name     string
+		client   func() (ExecutionClient, *retryFake)
+		strategy RetryStrategy
+		wantResp string
+	}{
+		{
+			name: "pause call fails",
+			client: func() (ExecutionClient, *retryFake) {
+				f := &pausingFake{retryFake: &retryFake{readyAfterRetry: true}, pauseErr: errors.New("boom")}
+				return f, f.retryFake
+			},
+			strategy: pauseOnFirst,
+			wantResp: `"Status":"SUCCEEDED"`,
+		},
+		{
+			name: "client without ExecutionPauser",
+			client: func() (ExecutionClient, *retryFake) {
+				f := &retryFake{readyAfterRetry: true}
+				return f, f
+			},
+			strategy: pauseOnFirst,
+			wantResp: `"Status":"SUCCEEDED"`,
+		},
+		{
+			name: "decision does not retry",
+			client: func() (ExecutionClient, *retryFake) {
+				f := &pausingFake{retryFake: &retryFake{}}
+				return f, f.retryFake
+			},
+			strategy: func(RetryAttempt) RetryDecision { return RetryDecision{Retry: false, Pause: true} },
+			wantResp: `"Status":"FAILED"`,
+		},
+		{
+			name: "decision does not pause",
+			client: func() (ExecutionClient, *retryFake) {
+				f := &pausingFake{retryFake: &retryFake{readyAfterRetry: true}}
+				return f, f.retryFake
+			},
+			strategy: func(RetryAttempt) RetryDecision { return RetryDecision{Retry: true, Delay: time.Second} },
+			wantResp: `"Status":"SUCCEEDED"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, base := tt.client()
+			rec := &pauseHookRecorder{fake: base}
+			resp, _ := runPauseHandler(t, client, stepPayload(`""`), failingStepWith(tt.strategy, WithOnPause(rec.hook)))
+			if !strings.Contains(resp, tt.wantResp) {
+				t.Errorf("response = %s, want %s", resp, tt.wantResp)
+			}
+			if n := len(rec.recorded()); n != 0 {
+				t.Errorf("hook calls = %d, want 0", n)
+			}
+		})
+	}
+}
+
+func TestStepOnPauseErrorLogsWarningAndStaysPaused(t *testing.T) {
+	for name, hook := range map[string]func(context.Context, StepPauseInfo) error{
+		"error": func(context.Context, StepPauseInfo) error { return errors.New("queue down") },
+		"panic": func(context.Context, StepPauseInfo) error { panic("queue down") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &pausingFake{retryFake: &retryFake{readyAfterRetry: true}}
+			resp, logs := runPauseHandler(t, fake, stepPayload(`""`), failingStepWith(pauseOnFirst, WithOnPause(hook)))
+			if want := `{"Status":"PENDING"}`; resp != want {
+				t.Errorf("response = %s, want %s", resp, want)
+			}
+			if !strings.Contains(logs, "level=WARN") ||
+				!strings.Contains(logs, `The OnPause hook of step \"s\" failed after the pause that followed attempt 1. The execution stays paused.`) ||
+				!strings.Contains(logs, "queue down") {
+				t.Errorf("logs = %s, want a WARN record for the hook error", logs)
+			}
+			_, updates := fake.recorded()
+			if got := actions(updates); len(got) != 2 {
+				t.Errorf("actions = %v, want START and RETRY only", got)
+			}
+		})
+	}
+}
+
+func TestStepOnPauseNotRunOnReplay(t *testing.T) {
+	// The step paused after attempt 1 in an earlier invocation. After the
+	// resume, the service reports it READY, and attempt 2 succeeds.
+	fake := &pausingFake{retryFake: &retryFake{}}
+	rec := &pauseHookRecorder{fake: fake.retryFake}
+	resp, _ := runPauseHandler(t, fake, stepPayload(`""`, checkpointedStep("1", "READY", &wireStepDetails{Attempt: 1})),
+		failingStepWith(pauseOnFirst, WithOnPause(rec.hook)))
+	if !strings.Contains(resp, `"Status":"SUCCEEDED"`) {
+		t.Errorf("response = %s, want SUCCEEDED", resp)
+	}
+	if n := len(rec.recorded()); n != 0 {
+		t.Errorf("hook calls = %d, want 0", n)
+	}
+}
+
+// The handler returns while the OnPause hook of a StepAsync it never
+// awaits is still running. The invocation responds only after the hook
+// returns.
+func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
+	fake := &pausingFake{retryFake: &retryFake{}}
+	var mu sync.Mutex
+	done := false
+	started := make(chan struct{})
+	resp, _ := runPauseHandler(t, fake, stepPayload(`""`), func(ctx Context, _ string) (string, error) {
+		StepAsync(ctx, "s", func(StepContext) (string, error) {
+			return "", errors.New("transient")
+		}, WithRetry(pauseOnFirst), WithOnPause(func(context.Context, StepPauseInfo) error {
+			close(started)
+			time.Sleep(100 * time.Millisecond)
+			mu.Lock()
+			done = true
+			mu.Unlock()
+			return nil
+		}))
+		<-started
+		return "early", nil
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !done {
+		t.Error("the invocation responded before the OnPause hook returned")
+	}
+	if want := `{"Status":"PENDING"}`; resp != want {
+		t.Errorf("response = %s, want %s", resp, want)
+	}
+}

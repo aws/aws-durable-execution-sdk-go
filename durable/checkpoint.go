@@ -85,6 +85,10 @@ type checkpointer struct {
 	client       ExecutionClient
 	executionArn string
 
+	// pauseHooks counts the OnPause hooks that are running. The
+	// invocation waits for them before it responds.
+	pauseHooks pauseHooks
+
 	// invocationCtx is the invocation's context. A request that nobody
 	// waits for takes its cancellation and deadline from it instead of
 	// from the caller's context: the caller can be a child-context body
