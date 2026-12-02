@@ -990,11 +990,12 @@ func TestSuspensionWinsOverSwallowedError(t *testing.T) {
 }
 
 func TestChildRecordsNoOutcomeAfterSuspension(t *testing.T) {
-	// The body of the child "block" discards the error of a Wait that
-	// suspends the invocation, then returns. The value or error it returns
-	// is not the child's outcome, because the wait is not finished. A
-	// recorded outcome would make a later invocation replay the child as
-	// finished without the rest of its body.
+	// A body discards the error of a Wait that suspends the invocation,
+	// then returns. The body is that of a child context, a Map item, or a
+	// Parallel branch. The value or error it returns is not an outcome,
+	// because the wait is not finished. A recorded outcome would make a
+	// later invocation replay the operation as finished without the rest
+	// of the body.
 	discardThenSucceed := func(c Context) (string, error) {
 		_ = Wait(c, "w", time.Hour)
 		return "body returned", nil
@@ -1011,6 +1012,26 @@ func TestChildRecordsNoOutcomeAfterSuspension(t *testing.T) {
 		}
 	}
 
+	// Two items with the default concurrency run on the concurrent path.
+	// WithMaxConcurrency(1) selects the sequential path.
+	inMap := func(body func(Context) (string, error), opts ...BatchOption) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			_, err := Map(c, "map", []int{0, 1}, func(ic Context, _ int, _ int) (string, error) {
+				return body(ic)
+			}, opts...)
+			return "", err
+		}
+	}
+	inParallel := func(body func(Context) (string, error)) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			_, err := Parallel(c, "parallel", []Branch[string]{
+				{Name: "a", Func: body},
+				{Name: "b", Func: body},
+			})
+			return "", err
+		}
+	}
+
 	tests := []struct {
 		name       string
 		branchName string
@@ -1020,6 +1041,16 @@ func TestChildRecordsNoOutcomeAfterSuspension(t *testing.T) {
 		{"Go body returns an error", "block", discardThenFail},
 		{"RunInChildContext body returns a value", "outer", inBlockingChild(discardThenSucceed)},
 		{"RunInChildContext body returns an error", "outer", inBlockingChild(discardThenFail)},
+		{"concurrent Map item returns a value", "outer", inMap(discardThenSucceed)},
+		{"concurrent Map item returns an error", "outer", inMap(discardThenFail)},
+		{"sequential Map item returns a value", "outer", inMap(discardThenSucceed, WithMaxConcurrency(1))},
+		{"sequential Map item returns an error", "outer", inMap(discardThenFail, WithMaxConcurrency(1))},
+		// A flat item records no context operation of its own. What its
+		// body returns must not reach the record of the Map.
+		{"flat concurrent Map item returns a value", "outer", inMap(discardThenSucceed, WithNesting(NestingFlat))},
+		{"flat sequential Map item returns a value", "outer", inMap(discardThenSucceed, WithNesting(NestingFlat), WithMaxConcurrency(1))},
+		{"Parallel branch returns a value", "outer", inParallel(discardThenSucceed)},
+		{"Parallel branch returns an error", "outer", inParallel(discardThenFail)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

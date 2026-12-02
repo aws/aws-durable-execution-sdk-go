@@ -496,7 +496,7 @@ func runClaimedChild[O any](ec *execContext, id, name, subType string, summary f
 	ec.suspend.enterExecuting()
 	defer ec.suspend.exitExecuting()
 
-	if childEndedBySuspension(ec) {
+	if endedBySuspension(ec) {
 		return zero, errSuspendExecution
 	}
 
@@ -558,23 +558,24 @@ func runClaimedChild[O any](ec *execContext, id, name, subType string, summary f
 	return out, nil
 }
 
-// childEndedBySuspension reports whether the body of a child context
-// under ec returned because the invocation is suspending. The caller has
-// entered its executing span.
+// endedBySuspension reports whether a body that ran under ec returned
+// because the invocation is suspending. The body is that of a child
+// context, a Map item, or a Parallel branch. The caller has entered its
+// executing span.
 //
 // The suspend signal fires only when every branch is parked. Firing
 // resumes each parked operation with the suspension error. A body that
-// discards that error returns an ordinary result. That result is not the
-// child's outcome: the operation the body waited on is not finished. If
-// the child recorded it, a later invocation would replay the child as
-// finished and never run the rest of its body. So the child records no
-// outcome and reports suspension, and a later invocation runs its body
+// discards that error returns an ordinary result. That result is not an
+// outcome: the operation the body waited on is not finished. If the caller
+// recorded it, a later invocation would replay the caller's operation as
+// finished and never run the rest of the body. So the caller records no
+// outcome and reports suspension, and a later invocation runs the body
 // again.
 //
 // An executing span holds the signal back, so a false result stays false
 // until the caller's span ends. The one exception is an invocation whose
 // context has ended, where the terminated checkpointer refuses the record.
-func childEndedBySuspension(ec *execContext) bool {
+func endedBySuspension(ec *execContext) bool {
 	return ec.suspend.fired()
 }
 
@@ -693,7 +694,7 @@ func RunInChildContextAsync[O any](ctx Context, name string, fn func(Context) (O
 		ec.suspend.enterExecuting()
 		defer ec.suspend.exitExecuting()
 
-		if childEndedBySuspension(ec) {
+		if endedBySuspension(ec) {
 			var zero O
 			fut.settle(zero, errSuspendExecution)
 			return

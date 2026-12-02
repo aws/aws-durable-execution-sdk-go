@@ -137,11 +137,13 @@ commitment stands, the invocation responds with `PENDING` regardless of what
 the handler returns, so user code cannot swallow the error and report a
 bogus success. The handler checks `committed()` for this.
 
-The same holds for a child context. Once the suspend signal has fired, a
-child whose body returns sends no `SUCCEED` or `FAIL` for its context
-operation and reports `errSuspendExecution`. The body returned only because
-firing resumed its parked operation with that error, so what it returned is
-not the child's outcome.
+The same holds for the body of a child context, a `Map` item, and a
+`Parallel` branch. Once the suspend signal has fired, a body that returns
+has no outcome recorded. Its context operation gets no `SUCCEED` or `FAIL`,
+and the enclosing `Map` or `Parallel` gets no `SUCCEED`. The operation
+reports `errSuspendExecution`. The body returned only because firing
+resumed its parked operation with that error, so what it returned is not an
+outcome. The completion sites call `endedBySuspension` for this.
 
 A commitment made by an operation running under a batch branch that its
 parent `Map` or `Parallel` may abandon is recorded against that subtree's

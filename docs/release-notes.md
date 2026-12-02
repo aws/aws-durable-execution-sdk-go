@@ -2,19 +2,21 @@
 
 ## Unreleased
 
-### Fixed: a child context records no outcome after the invocation suspends
+### Fixed: a child context, Map item, or Parallel branch records no outcome after the invocation suspends
 
-A child context body can discard the error of an operation that suspends
-the invocation, for example `_ = durable.Wait(ctx, "w", d)`, and then
-return. Before, the child could record what the body returned as its
-outcome: a success for a returned value, a failure for a returned error.
-Whether it did depended on timing. A later invocation then replayed the
-child as finished, so the rest of its body never ran and the operation it
-waited on stayed unfinished.
+The body of a child context, a `Map` item, or a `Parallel` branch can
+discard the error of an operation that suspends the invocation, for example
+`_ = durable.Wait(ctx, "w", d)`, and then return. Before, the SDK could
+record what the body returned as an outcome: a success for a returned
+value, a failure for a returned error. A `Map` or `Parallel` could then
+record its own success as well. Whether it did depended on timing. A later
+invocation then replayed the operation as finished, so the rest of the body
+never ran and the operation it waited on stayed unfinished.
 
-Now the child records no outcome once the invocation is suspending. A later
+Now the SDK records no outcome once the invocation is suspending. A later
 invocation runs the body again. This applies to `RunInChildContext`,
-`RunInChildContextAsync`, and `Go`.
+`RunInChildContextAsync`, `Go`, `Map`, and `Parallel`, in both nesting
+modes.
 
 Returning the error of a suspending operation is still the correct use. See
 "Error Propagation" in the package documentation.
