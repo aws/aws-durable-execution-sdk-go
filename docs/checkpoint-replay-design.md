@@ -143,7 +143,7 @@ has no outcome recorded. Its context operation gets no `SUCCEED` or `FAIL`,
 and the enclosing `Map` or `Parallel` gets no `SUCCEED`. The operation
 reports `errSuspendExecution`. The body returned only because firing
 resumed its parked operation with that error, so what it returned is not an
-outcome. The completion sites call `endedBySuspension` for this.
+outcome.
 
 A commitment made by an operation running under a batch branch that its
 parent `Map` or `Parallel` may abandon is recorded against that subtree's
