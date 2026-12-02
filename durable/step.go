@@ -110,10 +110,15 @@ func WithStepSubType(subType string) StepOption {
 
 // WithOnPause sets a hook that runs after the step paused the durable
 // execution. A step pauses when its retry decision sets
-// [RetryDecision.Pause]. The hook receives the execution ARN, the step,
-// and the failed attempt. So the hook can, for example, send the execution
-// ARN to an Amazon SQS queue, and a consumer of that queue later calls the
-// Lambda ResumeDurableExecution API:
+// [RetryDecision.Pause].
+//
+// EXPERIMENTAL: this function is experimental and may be changed or
+// removed in future releases.
+//
+// The hook receives the execution ARN, the step, and the failed attempt.
+// So the hook can, for example, send the execution ARN to an Amazon SQS
+// queue, and a consumer of that queue later calls the Lambda
+// ResumeDurableExecution API:
 //
 //	durable.Step(ctx, "charge", charge,
 //		durable.WithRetry(durable.MustNewRetryStrategy(durable.RetryConfig{MaxAttempts: 5, PauseEvery: 2})),
@@ -124,9 +129,6 @@ func WithStepSubType(subType string) StepOption {
 //			})
 //			return err
 //		}))
-//
-// EXPERIMENTAL: this function is experimental and may be changed or
-// removed in future releases.
 //
 // The hook runs only after the PauseDurableExecution call succeeded. It
 // does not run when the decision does not pause, when the pause call

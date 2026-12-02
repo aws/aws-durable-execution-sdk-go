@@ -536,6 +536,13 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 		// branch token without recording further state. The invocation's
 		// own record of an oversized result is written afterwards through
 		// checkpointFinal, which termination does not refuse.
+		//
+		// A step that paused the execution may still be running its
+		// OnPause hook, for example in a branch the handler did not
+		// join. The first defer runs last: it waits for the hook, so the
+		// hook finishes inside WrapInvocation and before the invocation
+		// responds. The context's end bounds the wait.
+		defer cp.pauseHooks.wait(ctx)
 		defer cp.terminate()
 		defer ec.suspend.stopPolls()
 
@@ -669,12 +676,6 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 		},
 		runHandler,
 	)
-
-	// A step that paused the execution may still be running its OnPause
-	// hook, for example in a branch the handler did not join. Wait for
-	// it, so the hook finishes before the invocation responds. The
-	// context's end bounds the wait.
-	cp.pauseHooks.wait(ctx)
 
 	// The checkpointer is terminated by now, so it sends no further branch
 	// request. A call sent before that can still be in flight: an

@@ -286,3 +286,44 @@ func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
 		})
 	}
 }
+
+// The OnPause hook of a StepAsync the handler never awaits finishes before
+// WrapInvocation returns, as the hook of an awaited Step does.
+func TestOnPauseOfUnawaitedStepFinishesInsideWrapInvocation(t *testing.T) {
+	fake := &pausingFake{retryFake: &retryFake{}}
+	var mu sync.Mutex
+	var order []string
+	record := func(e string) {
+		mu.Lock()
+		order = append(order, e)
+		mu.Unlock()
+	}
+	wrap := Plugin{
+		WrapInvocation: func(ctx context.Context, _ InvocationHookInfo, fn func(context.Context) (any, error)) (any, error) {
+			out, err := fn(ctx)
+			record("wrap-returned")
+			return out, err
+		},
+	}
+	started := make(chan struct{})
+	h := Wrap(func(ctx Context, _ string) (string, error) {
+		StepAsync(ctx, "s", func(StepContext) (string, error) {
+			return "", errors.New("transient")
+		}, WithRetry(pauseOnFirst), WithOnPause(func(context.Context, StepPauseInfo) error {
+			close(started)
+			time.Sleep(100 * time.Millisecond)
+			record("hook-done")
+			return nil
+		}))
+		<-started
+		return "early", nil
+	}, WithExecutionClient(fake), withTestPlugins(wrap))
+	if _, err := h(context.Background(), stepPayload(`""`)); err != nil {
+		t.Fatalf("Invoke() error: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got, want := strings.Join(order, ","), "hook-done,wrap-returned"; got != want {
+		t.Errorf("order = %s, want %s", got, want)
+	}
+}
