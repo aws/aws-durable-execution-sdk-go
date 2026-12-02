@@ -171,48 +171,118 @@ func TestStepOnPauseErrorLogsWarningAndStaysPaused(t *testing.T) {
 }
 
 func TestStepOnPauseNotRunOnReplay(t *testing.T) {
-	// The step paused after attempt 1 in an earlier invocation. After the
-	// resume, the service reports it READY, and attempt 2 succeeds.
+	// The step paused after attempt 1 in an earlier invocation.
+	t.Run("still paused", func(t *testing.T) {
+		// The RETRY is not due yet: the step body does not run, and the
+		// invocation ends PENDING without a new pause.
+		fake := &pausingFake{retryFake: &retryFake{}}
+		rec := &pauseHookRecorder{fake: fake.retryFake}
+		resp, _ := runPauseHandler(t, fake, stepPayload(`""`, checkpointedStep("1", "PENDING", &wireStepDetails{
+			Attempt: 1, NextAttemptTimestamp: &flexTimestamp{Time: time.Now().Add(time.Hour), Valid: true},
+		})), func(ctx Context, _ string) (string, error) {
+			return Step(ctx, "s", func(StepContext) (string, error) {
+				t.Error("step body ran while its retry was not due")
+				return "", errors.New("transient")
+			}, WithRetry(pauseOnFirst), WithOnPause(rec.hook))
+		})
+		if want := `{"Status":"PENDING"}`; resp != want {
+			t.Errorf("response = %s, want %s", resp, want)
+		}
+		if n := len(rec.recorded()); n != 0 {
+			t.Errorf("hook calls = %d, want 0", n)
+		}
+		if n := len(fake.pauseCalls()); n != 0 {
+			t.Errorf("pause calls = %d, want 0", n)
+		}
+	})
+	t.Run("resumed", func(t *testing.T) {
+		// After the resume, the service reports the step READY, and
+		// attempt 2 succeeds.
+		fake := &pausingFake{retryFake: &retryFake{}}
+		rec := &pauseHookRecorder{fake: fake.retryFake}
+		resp, _ := runPauseHandler(t, fake, stepPayload(`""`, checkpointedStep("1", "READY", &wireStepDetails{Attempt: 1})),
+			failingStepWith(pauseOnFirst, WithOnPause(rec.hook)))
+		if !strings.Contains(resp, `"Status":"SUCCEEDED"`) {
+			t.Errorf("response = %s, want SUCCEEDED", resp)
+		}
+		if n := len(rec.recorded()); n != 0 {
+			t.Errorf("hook calls = %d, want 0", n)
+		}
+	})
+}
+
+// An attempt that an earlier invocation interrupted under AtMostOnce does
+// not pause, so its hook does not run.
+func TestStepOnPauseNotRunForInterruptedAttempt(t *testing.T) {
 	fake := &pausingFake{retryFake: &retryFake{}}
 	rec := &pauseHookRecorder{fake: fake.retryFake}
-	resp, _ := runPauseHandler(t, fake, stepPayload(`""`, checkpointedStep("1", "READY", &wireStepDetails{Attempt: 1})),
-		failingStepWith(pauseOnFirst, WithOnPause(rec.hook)))
-	if !strings.Contains(resp, `"Status":"SUCCEEDED"`) {
-		t.Errorf("response = %s, want SUCCEEDED", resp)
-	}
+	runPauseHandler(t, fake, stepPayload(`""`, checkpointedStep("1", "STARTED", nil)),
+		func(ctx Context, _ string) (string, error) {
+			return Step(ctx, "s", func(StepContext) (string, error) {
+				return "", nil
+			}, WithSemantics(AtMostOnce), WithRetry(pauseOnFirst), WithOnPause(rec.hook))
+		})
 	if n := len(rec.recorded()); n != 0 {
 		t.Errorf("hook calls = %d, want 0", n)
 	}
 }
 
+type pauseHookCtxKey struct{}
+
 // The handler returns while the OnPause hook of a StepAsync it never
 // awaits is still running. The invocation responds only after the hook
-// returns.
+// returns, and the hook's context stays live until then, also when a
+// WrapInvocation plugin supplies the handler's context.
 func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
-	fake := &pausingFake{retryFake: &retryFake{}}
-	var mu sync.Mutex
-	done := false
-	started := make(chan struct{})
-	resp, _ := runPauseHandler(t, fake, stepPayload(`""`), func(ctx Context, _ string) (string, error) {
-		StepAsync(ctx, "s", func(StepContext) (string, error) {
-			return "", errors.New("transient")
-		}, WithRetry(pauseOnFirst), WithOnPause(func(context.Context, StepPauseInfo) error {
-			close(started)
-			time.Sleep(100 * time.Millisecond)
-			mu.Lock()
-			done = true
-			mu.Unlock()
-			return nil
-		}))
-		<-started
-		return "early", nil
-	})
-	mu.Lock()
-	defer mu.Unlock()
-	if !done {
-		t.Error("the invocation responded before the OnPause hook returned")
+	wrap := Plugin{
+		WrapInvocation: func(ctx context.Context, _ InvocationHookInfo, fn func(context.Context) (any, error)) (any, error) {
+			return fn(context.WithValue(ctx, pauseHookCtxKey{}, "v"))
+		},
 	}
-	if want := `{"Status":"PENDING"}`; resp != want {
-		t.Errorf("response = %s, want %s", resp, want)
+	for name, opts := range map[string][]HandlerOption{
+		"no plugin":             nil,
+		"WrapInvocation plugin": {withTestPlugins(wrap)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &pausingFake{retryFake: &retryFake{}}
+			var mu sync.Mutex
+			done := false
+			var ctxErr error
+			var value any
+			started := make(chan struct{})
+			handler := func(ctx Context, _ string) (string, error) {
+				StepAsync(ctx, "s", func(StepContext) (string, error) {
+					return "", errors.New("transient")
+				}, WithRetry(pauseOnFirst), WithOnPause(func(hctx context.Context, _ StepPauseInfo) error {
+					close(started)
+					time.Sleep(100 * time.Millisecond)
+					mu.Lock()
+					done, ctxErr, value = true, hctx.Err(), hctx.Value(pauseHookCtxKey{})
+					mu.Unlock()
+					return nil
+				}))
+				<-started
+				return "early", nil
+			}
+			h := Wrap(handler, append([]HandlerOption{WithExecutionClient(fake)}, opts...)...)
+			got, err := h(context.Background(), stepPayload(`""`))
+			if err != nil {
+				t.Fatalf("Invoke() error: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !done {
+				t.Error("the invocation responded before the OnPause hook returned")
+			}
+			if ctxErr != nil {
+				t.Errorf("hook ctx.Err() = %v, want nil", ctxErr)
+			}
+			if opts != nil && value != "v" {
+				t.Errorf("hook ctx value = %v, want the value the plugin added", value)
+			}
+			if want := `{"Status":"PENDING"}`; string(got) != want {
+				t.Errorf("response = %s, want %s", got, want)
+			}
+		})
 	}
 }

@@ -105,6 +105,11 @@ func pauseAfterRetry(ec *execContext, id, name string, attempt int, cause error,
 // runPauseHook calls onPause with info. An error or a panic of onPause is
 // logged as a warning and does not change the outcome: the execution
 // stays paused.
+//
+// The hook's context has the values of the step's context, and the
+// deadline and cancellation of the invocation's context. So a hook of a
+// step the handler does not await keeps its context after the handler
+// returns, while the invocation waits for it.
 func runPauseHook(ec *execContext, id, name string, attempt int, onPause func(context.Context, StepPauseInfo) error, info StepPauseInfo) {
 	err := func() (err error) {
 		defer func() {
@@ -112,7 +117,11 @@ func runPauseHook(ec *execContext, id, name string, attempt int, onPause func(co
 				err = fmt.Errorf("durable: OnPause hook panicked: %v", r)
 			}
 		}()
-		return onPause(ec.Context, info)
+		ctx := context.Context(ec.Context)
+		if lifetime := ec.checkpointer.invocationCtx; lifetime != nil {
+			ctx = newNoWaitContext(ctx, lifetime)
+		}
+		return onPause(ctx, info)
 	}()
 	if err != nil {
 		ec.operationLogger(id, name, attempt).WarnContext(ec, fmt.Sprintf(

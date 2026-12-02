@@ -704,7 +704,8 @@ func WithSubmitterRetry(s RetryStrategy) WaitForCallbackOption {
 // [WaitForCallback] paused the durable execution. The submitter step
 // pauses when the retry decision of its [WithSubmitterRetry] strategy sets
 // [RetryDecision.Pause]. The hook behaves as the [WithOnPause] hook of a
-// step.
+// step. The submitter step has no name, so [StepPauseInfo].StepName is
+// "", and StepID is the ID of the submitter step.
 //
 // EXPERIMENTAL: this function is experimental and may be changed or
 // removed in future releases.

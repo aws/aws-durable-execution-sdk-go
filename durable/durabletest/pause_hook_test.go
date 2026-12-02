@@ -97,4 +97,17 @@ func TestWaitForCallbackSubmitterOnPause(t *testing.T) {
 	if infos[0].Attempt != 1 || infos[0].Err == nil || infos[0].Err.Error() != "submit failed" {
 		t.Errorf("info = %+v, want attempt 1 and the submitter error", infos[0])
 	}
+	// The submitter step has no name. Its ID is the one in the history.
+	if infos[0].StepName != "" {
+		t.Errorf("StepName = %q, want empty", infos[0].StepName)
+	}
+	var submitterID string
+	for _, op := range result.Operations {
+		if op.Type == "STEP" {
+			submitterID = op.ID
+		}
+	}
+	if submitterID == "" || infos[0].StepID != submitterID {
+		t.Errorf("StepID = %q, want the submitter step ID %q", infos[0].StepID, submitterID)
+	}
 }

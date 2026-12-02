@@ -476,6 +476,63 @@ The local runner models the pause: `LocalRunner.Paused` reports it, `Run`
 and `RunUntilComplete` return `durabletest.ErrExecutionPaused` while it
 lasts, and `LocalRunner.ResumeExecution` ends it.
 
+`durable.WithOnPause` runs code after a step paused the execution. The
+hook receives a `durable.StepPauseInfo` with the execution ARN, the step
+name and ID, the number of the failed attempt, and its error. For example,
+the hook sends the ARN to an Amazon SQS queue of paused executions, and a
+consumer of the queue later calls `ResumeDurableExecution` with that ARN:
+
+```go
+package main
+
+import (
+	"context"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+
+	"github.com/aws/aws-durable-execution-sdk-go/durable"
+)
+
+var (
+	sqsClient *sqs.Client
+	queueURL  string
+)
+
+func chargeHandler(ctx durable.Context, _ any) (string, error) {
+	return durable.Step(ctx, "charge", func(durable.StepContext) (string, error) {
+		return "charged", nil
+	},
+		durable.WithRetry(durable.MustNewRetryStrategy(durable.RetryConfig{PauseEvery: 3})),
+		durable.WithOnPause(func(ctx context.Context, info durable.StepPauseInfo) error {
+			_, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
+				QueueUrl:    aws.String(queueURL),
+				MessageBody: aws.String(info.ExecutionArn),
+			})
+			return err
+		}))
+}
+
+func main() { durable.Start(chargeHandler) }
+```
+
+- The hook runs only after the pause call succeeded. The step and the
+  invocation wait for it, and its time counts toward the function timeout.
+- When the hook returns an error or panics, the SDK logs a warning. The
+  execution stays paused.
+- The hook is not checkpointed and does not run on replay. It runs at most
+  once per pause, so its work can be lost when the invocation fails or
+  times out while it runs. For a signal that must not be lost, also
+  consume the EventBridge `Durable Execution Status Change` event with
+  status `PAUSED`.
+- Give the execution role permission for every call the hook makes, for
+  example `sqs:SendMessage` on the queue.
+- `durable.WithSubmitterOnPause` sets the same hook on the submitter step of
+  `WaitForCallback`.
+
+The [step-on-pause-sqs](examples/step-on-pause-sqs/main.go) example runs
+this flow on the local runner.
+
 `WithStepSubType` sets the subtype a step records in its checkpoints and
 reports to plugins, in place of `Step`, so the history can tell one kind
 of step from another. `WithCallbackSubType` does the same for a callback.
@@ -1383,8 +1440,9 @@ removed in a minor release. The plugin API comprises `durable.Plugin`,
 plugin status and outcome types and constants. The step pause API
 comprises `durable.RetryDecision.Pause`, `durable.RetryConfig.PauseEvery`,
 `durable.ExecutionPauser`, `durable.PauseExecutionInput`,
-`durable.PauseExecutionOutput`, and the `durabletest.LocalRunner` pause
-methods. Each of these carries an `EXPERIMENTAL` marker in its
+`durable.PauseExecutionOutput`, `durable.WithOnPause`,
+`durable.WithSubmitterOnPause`, `durable.StepPauseInfo`, and the
+`durabletest.LocalRunner` pause methods. Each of these carries an `EXPERIMENTAL` marker in its
 documentation.
 
 The telemetry and analysis modules stay below v1. So any release of either
