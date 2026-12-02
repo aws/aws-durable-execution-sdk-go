@@ -10,9 +10,11 @@ operation. A checkpoint call that an unjoined `durable.Go` branch sent can
 still be in flight at that point.
 
 Before, a pending invocation responded without waiting for such a call.
-The two plugin changes below added the wait, but only when a plugin
-implemented `OnOperationChange` or `OnInvocationEnd`. So registering a
-plugin changed when a pending invocation responded.
+Two changes below added the wait: "Added: `Operations` on
+`InvocationEndHookInfo`" and "Changed: `OnOperationChange` fires on
+checkpoint responses". They added it only when a plugin implemented
+`OnOperationChange` or `OnInvocationEnd`. So registering a plugin changed
+when a pending invocation responded.
 
 Now every invocation waits until no checkpoint call is in flight before it
 dispatches `OnInvocationEnd` and responds. The invocation's context bounds
