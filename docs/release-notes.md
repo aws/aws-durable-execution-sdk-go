@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed: a child context records no outcome after the invocation suspends
+
+A child context body can discard the error of an operation that suspends
+the invocation, for example `_ = durable.Wait(ctx, "w", d)`, and then
+return. Before, the child could record what the body returned as its
+outcome: a success for a returned value, a failure for a returned error.
+Whether it did depended on timing. A later invocation then replayed the
+child as finished, so the rest of its body never ran and the operation it
+waited on stayed unfinished.
+
+Now the child records no outcome once the invocation is suspending. A later
+invocation runs the body again. This applies to `RunInChildContext`,
+`RunInChildContextAsync`, and `Go`.
+
+Returning the error of a suspending operation is still the correct use. See
+"Error Propagation" in the package documentation.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It

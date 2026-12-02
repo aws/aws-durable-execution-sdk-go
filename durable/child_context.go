@@ -496,6 +496,10 @@ func runClaimedChild[O any](ec *execContext, id, name, subType string, summary f
 	ec.suspend.enterExecuting()
 	defer ec.suspend.exitExecuting()
 
+	if childEndedBySuspension(ec) {
+		return zero, errSuspendExecution
+	}
+
 	if fnErr != nil {
 		// Suspension is not a child failure: it propagates so the
 		// invocation ends PENDING and the child resumes in a later
@@ -552,6 +556,26 @@ func runClaimedChild[O any](ec *execContext, id, name, subType string, summary f
 		return zero, decodeErr
 	}
 	return out, nil
+}
+
+// childEndedBySuspension reports whether the body of a child context
+// under ec returned because the invocation is suspending. The caller has
+// entered its executing span.
+//
+// The suspend signal fires only when every branch is parked. Firing
+// resumes each parked operation with the suspension error. A body that
+// discards that error returns an ordinary result. That result is not the
+// child's outcome: the operation the body waited on is not finished. If
+// the child recorded it, a later invocation would replay the child as
+// finished and never run the rest of its body. So the child records no
+// outcome and reports suspension, and a later invocation runs its body
+// again.
+//
+// An executing span holds the signal back, so a false result stays false
+// until the caller's span ends. The one exception is an invocation whose
+// context has ended, where the terminated checkpointer refuses the record.
+func childEndedBySuspension(ec *execContext) bool {
+	return ec.suspend.fired()
 }
 
 // RunInChildContextAsync is [RunInChildContext], except that fn runs
@@ -668,6 +692,12 @@ func RunInChildContextAsync[O any](ctx Context, name string, fn func(Context) (O
 		// the branch token is released. See awaitDrain.
 		ec.suspend.enterExecuting()
 		defer ec.suspend.exitExecuting()
+
+		if childEndedBySuspension(ec) {
+			var zero O
+			fut.settle(zero, errSuspendExecution)
+			return
+		}
 
 		if fnErr != nil {
 			// Suspension propagates: settle with suspension error

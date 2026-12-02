@@ -989,6 +989,92 @@ func TestSuspensionWinsOverSwallowedError(t *testing.T) {
 	}
 }
 
+func TestChildRecordsNoOutcomeAfterSuspension(t *testing.T) {
+	// The body of the child "block" discards the error of a Wait that
+	// suspends the invocation, then returns. The value or error it returns
+	// is not the child's outcome, because the wait is not finished. A
+	// recorded outcome would make a later invocation replay the child as
+	// finished without the rest of its body.
+	discardThenSucceed := func(c Context) (string, error) {
+		_ = Wait(c, "w", time.Hour)
+		return "body returned", nil
+	}
+	discardThenFail := func(c Context) (string, error) {
+		_ = Wait(c, "w", time.Hour)
+		return "", errors.New("body failed")
+	}
+	// The blocking child runs inside a Go branch, so the handler below can
+	// hold the invocation open while the branch unwinds.
+	inBlockingChild := func(body func(Context) (string, error)) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			return RunInChildContext(c, "block", body)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		branchName string
+		branch     func(Context) (string, error)
+	}{
+		{"Go body returns a value", "block", discardThenSucceed},
+		{"Go body returns an error", "block", discardThenFail},
+		{"RunInChildContext body returns a value", "outer", inBlockingChild(discardThenSucceed)},
+		{"RunInChildContext body returns an error", "outer", inBlockingChild(discardThenFail)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var outcomes []string
+			recorded := make(chan struct{})
+			var recordedOnce sync.Once
+			fake := &fakeLambdaFunc{
+				getState: emptyGetState,
+				checkpoint: func(_ context.Context, in CheckpointInput) (CheckpointOutput, error) {
+					for _, u := range in.Updates {
+						if u.Type != OperationTypeContext {
+							continue
+						}
+						if u.Action == OperationActionSucceed || u.Action == OperationActionFail {
+							mu.Lock()
+							outcomes = append(outcomes, aws.ToString(u.Name)+" "+string(u.Action))
+							mu.Unlock()
+							recordedOnce.Do(func() { close(recorded) })
+						}
+					}
+					return CheckpointOutput{CheckpointToken: "token-fake"}, nil
+				},
+			}
+
+			h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
+				res, err := Go(ctx, tc.branchName, tc.branch).Result(ctx)
+				if err != nil {
+					// Suspension settled the future. The checkpointer
+					// accepts updates until this handler returns, so
+					// give the branch time to send an outcome.
+					select {
+					case <-recorded:
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+				return res, err
+			}, withLambdaAPI(fake))
+
+			raw, err := h(context.Background(), stepPayload(`""`))
+			if err != nil {
+				t.Fatalf("invoke: %v", err)
+			}
+			if got := parseResponse(t, raw).Status; got != "PENDING" {
+				t.Errorf("status = %s, want PENDING", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(outcomes) != 0 {
+				t.Errorf("context outcomes sent = %v, want none", outcomes)
+			}
+		})
+	}
+}
+
 // --- ReplayChildren mode tests ---
 
 func TestRunInChildContextReplayChildrenTrigger(t *testing.T) {
