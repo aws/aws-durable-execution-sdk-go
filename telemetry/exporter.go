@@ -11,10 +11,10 @@ import "context"
 // affect other configured exporters).
 //
 // One Exporter value serves every invocation that the TelemetryPlugin
-// factory serves. The plugin does not serialize calls across invocations.
-// So when invocations run at the same time in one process, Export calls on
-// one Exporter can overlap. An implementation must be safe for concurrent
-// use.
+// factory serves. The plugin does not make one invocation's Export call
+// wait for another invocation's Export call. So when invocations run at
+// the same time in one process, Export calls on one Exporter can overlap.
+// An implementation must be safe for concurrent use.
 type Exporter interface {
 	Export(ctx context.Context, record Record) error
 }
@@ -24,7 +24,7 @@ type Exporter interface {
 // Checked via a type assertion at dispatch time rather than being part
 // of the required Exporter interface.
 //
-// The plugin does not serialize Flush with the Export or Flush calls of
+// The plugin does not make Flush wait for the Export or Flush calls of
 // another invocation. So Flush can run while another invocation's Export
 // is in progress. An implementation must be safe for concurrent use.
 type Flusher interface {

@@ -7,9 +7,9 @@
 This is a documentation change. The behavior of the plugin is unchanged.
 
 One exporter value serves every invocation that the `TelemetryPlugin` factory
-serves. The plugin does not serialize exporter calls across invocations. So
-when invocations run at the same time in one process, `Export` and `Flush`
-calls on one exporter can overlap.
+serves. The plugin does not make one invocation's exporter calls wait for
+another invocation's calls. So when invocations run at the same time in one
+process, `Export` and `Flush` calls on one exporter can overlap.
 
 The documentation of `Exporter` and `Flusher` now requires an implementation
 to be safe for concurrent use. The same requirement applies to each value that

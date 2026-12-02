@@ -96,11 +96,12 @@ Each invocation waits for its own in-flight on-change dispatches before its fina
 emission. It does not wait for another invocation's dispatches.
 
 One exporter value serves every invocation that the factory serves. The plugin
-does not serialize exporter calls across invocations. So when invocations run at
-the same time in one process, `Export` and `Flush` calls on one exporter can
-overlap. Each invocation has its own record, but that alone does not make an
-exporter safe. An exporter must be safe for concurrent use. So must each
-dependency that it calls, such as a client, a writer, or a naming function.
+does not make one invocation's exporter calls wait for another invocation's
+calls. So when invocations run at the same time in one process, `Export` and
+`Flush` calls on one exporter can overlap. Each invocation has its own record,
+but that alone does not make an exporter safe. An exporter must be safe for
+concurrent use. So must each dependency that it calls, such as a client, a
+writer, or a naming function.
 
 ## Configuration
 
@@ -513,10 +514,11 @@ Optional interfaces an exporter may additionally implement:
 - `SizeLimiter` - opt into size-based truncation with a `MaxRecordSizeBytes() int` method.
 - `RenderingSizeLimiter` - `SizeLimiter` plus a `Render(Record) ([]byte, error)` method for format-aware size checking.
 
-An exporter must be safe for concurrent use. The plugin does not serialize
-`Export` and `Flush` calls across invocations. So when invocations run at the
-same time in one process, these calls can overlap on one exporter. Guard any
-state that `Export` or `Flush` writes, for example with a `sync.Mutex`.
+An exporter must be safe for concurrent use. The plugin does not make one
+invocation's `Export` and `Flush` calls wait for another invocation's calls.
+So when invocations run at the same time in one process, these calls can
+overlap on one exporter. Guard any state that `Export` or `Flush` writes, for
+example with a `sync.Mutex`.
 
 ```go
 type MyExporter struct{}
