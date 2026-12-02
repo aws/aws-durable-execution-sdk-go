@@ -487,8 +487,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
+	"os"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"github.com/aws/aws-durable-execution-sdk-go/durable"
@@ -497,8 +501,10 @@ import (
 var (
 	sqsClient *sqs.Client
 	queueURL  string
-	charge    func() (string, error)
 )
+
+// charge calls the payment service.
+func charge() (string, error) { return "", errors.New("payment service unavailable") }
 
 func chargeHandler(ctx durable.Context, _ any) (string, error) {
 	return durable.Step(ctx, "charge", func(durable.StepContext) (string, error) {
@@ -514,7 +520,15 @@ func chargeHandler(ctx durable.Context, _ any) (string, error) {
 		}))
 }
 
-func main() { durable.Start(chargeHandler) }
+func main() {
+	cfg, err := config.LoadDefaultConfig(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	sqsClient = sqs.NewFromConfig(cfg)
+	queueURL = os.Getenv("PAUSED_QUEUE_URL")
+	durable.Start(chargeHandler)
+}
 ```
 
 - The hook runs only after the pause call succeeded. The step and the

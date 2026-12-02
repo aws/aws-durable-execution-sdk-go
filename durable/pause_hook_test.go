@@ -232,17 +232,29 @@ type pauseHookCtxKey struct{}
 // The handler returns while the OnPause hook of a StepAsync it never
 // awaits is still running. The invocation responds only after the hook
 // returns, and the hook's context stays live until then, also when a
-// WrapInvocation plugin supplies the handler's context.
+// plugin supplies the context of the handler or of the child context that
+// starts the step.
 func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
 	wrap := Plugin{
 		WrapInvocation: func(ctx context.Context, _ InvocationHookInfo, fn func(context.Context) (any, error)) (any, error) {
 			return fn(context.WithValue(ctx, pauseHookCtxKey{}, "v"))
 		},
 	}
-	for name, opts := range map[string][]HandlerOption{
-		"no plugin":             nil,
-		"WrapInvocation plugin": {withTestPlugins(wrap)},
-	} {
+	wrapChild := Plugin{
+		WrapChildContextFn: func(ctx context.Context, _ OperationHookInfo, fn func(context.Context) (any, error)) (any, error) {
+			return fn(context.WithValue(ctx, pauseHookCtxKey{}, "v"))
+		},
+	}
+	tests := map[string]struct {
+		opts  []HandlerOption
+		child bool
+	}{
+		"no plugin":                 {},
+		"WrapInvocation plugin":     {opts: []HandlerOption{withTestPlugins(wrap)}},
+		"WrapChildContextFn plugin": {opts: []HandlerOption{withTestPlugins(wrapChild)}, child: true},
+	}
+	for name, tt := range tests {
+		opts := tt.opts
 		t.Run(name, func(t *testing.T) {
 			fake := &pausingFake{retryFake: &retryFake{}}
 			var mu sync.Mutex
@@ -250,7 +262,7 @@ func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
 			var ctxErr error
 			var value any
 			started := make(chan struct{})
-			handler := func(ctx Context, _ string) (string, error) {
+			start := func(ctx Context) {
 				StepAsync(ctx, "s", func(StepContext) (string, error) {
 					return "", errors.New("transient")
 				}, WithRetry(pauseOnFirst), WithOnPause(func(hctx context.Context, _ StepPauseInfo) error {
@@ -262,6 +274,18 @@ func TestInvocationWaitsForOnPauseOfUnawaitedStep(t *testing.T) {
 					return nil
 				}))
 				<-started
+			}
+			handler := func(ctx Context, _ string) (string, error) {
+				if tt.child {
+					// The child body returns while the hook runs, so the
+					// child's context ends before the invocation does.
+					_, err := RunInChildContext(ctx, "child", func(c Context) (string, error) {
+						start(c)
+						return "child", nil
+					})
+					return "early", err
+				}
+				start(ctx)
 				return "early", nil
 			}
 			h := Wrap(handler, append([]HandlerOption{WithExecutionClient(fake)}, opts...)...)
