@@ -351,3 +351,37 @@ func TestOnPauseOfUnawaitedStepFinishesInsideWrapInvocation(t *testing.T) {
 		t.Errorf("order = %s, want %s", got, want)
 	}
 }
+
+// slowPausingFake is a pausingFake whose pause call closes calling and
+// then takes a while.
+type slowPausingFake struct {
+	*pausingFake
+	calling chan struct{}
+}
+
+func (f *slowPausingFake) PauseExecution(ctx context.Context, in PauseExecutionInput) (PauseExecutionOutput, error) {
+	close(f.calling)
+	time.Sleep(50 * time.Millisecond)
+	return f.pausingFake.PauseExecution(ctx, in)
+}
+
+// The handler returns a result while an unawaited step with an OnPause
+// hook is still in its pause call. The pause succeeds, so the invocation
+// ends PENDING, not with the handler's result.
+func TestOnPauseInFlightPauseEndsPending(t *testing.T) {
+	fake := &slowPausingFake{pausingFake: &pausingFake{retryFake: &retryFake{}}, calling: make(chan struct{})}
+	rec := &pauseHookRecorder{fake: fake.retryFake}
+	resp, _ := runPauseHandler(t, fake, stepPayload(`""`), func(ctx Context, _ string) (string, error) {
+		StepAsync(ctx, "s", func(StepContext) (string, error) {
+			return "", errors.New("transient")
+		}, WithRetry(pauseOnFirst), WithOnPause(rec.hook))
+		<-fake.calling
+		return "early", nil
+	})
+	if want := `{"Status":"PENDING"}`; resp != want {
+		t.Errorf("response = %s, want %s", resp, want)
+	}
+	if n := len(rec.recorded()); n != 1 {
+		t.Errorf("hook calls = %d, want 1", n)
+	}
+}

@@ -636,6 +636,10 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 			// wait.
 			cp.terminateAtQueueEnd()
 			cp.awaitIdle(ctx)
+			// A step with an OnPause hook may still be pausing the
+			// execution. Wait for it, so a successful pause halts the
+			// checkpointer and the invocation responds PENDING.
+			cp.pauseHooks.wait(ctx)
 			if halt := cp.haltCause(); halt != nil {
 				return nil, halt
 			}
