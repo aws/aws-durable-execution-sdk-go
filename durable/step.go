@@ -116,7 +116,7 @@ func WithStepSubType(subType string) StepOption {
 // Lambda ResumeDurableExecution API:
 //
 //	durable.Step(ctx, "charge", charge,
-//		durable.WithRetry(durable.MustNewRetryStrategy(durable.RetryConfig{PauseEvery: 3})),
+//		durable.WithRetry(durable.MustNewRetryStrategy(durable.RetryConfig{MaxAttempts: 5, PauseEvery: 2})),
 //		durable.WithOnPause(func(ctx context.Context, info durable.StepPauseInfo) error {
 //			_, err := sqsClient.SendMessage(ctx, &sqs.SendMessageInput{
 //				QueueUrl:    aws.String(queueURL),
