@@ -28,7 +28,7 @@ record at a time and makes every `Flush` call:
 - With `EmitOnChange`, a hook queues its record and returns. A newer record
   of an invocation replaces an older one of the same invocation that is
   still queued. So the exporters can receive fewer running records than
-  before. The record of the invocation end is always exported.
+  before. The record of the invocation end is never replaced.
 - The invocation end waits until its last record was exported and flushed,
   or until its `ctx` ends. A record that is still queued when the `ctx` ends
   is exported later, with a context that is never canceled, and flushed.
