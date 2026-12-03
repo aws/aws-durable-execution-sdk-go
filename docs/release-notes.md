@@ -31,7 +31,11 @@ record at a time and makes every `Flush` call:
   before. The record of the invocation end is never replaced.
 - The invocation end waits until its last record was exported and flushed,
   or until its `ctx` ends. A record that is still queued when the `ctx` ends
-  is exported later, with a context that is never canceled, and flushed.
+  is exported later and flushed.
+- `Export` receives a context with the values of the invocation's `ctx`.
+  That context is never canceled and has no deadline. Before, `Export`
+  received the invocation's `ctx`. So the end of the invocation no longer
+  cancels an `Export` call.
 - `EmittedAt` is the time at which the plugin built the record. A record
   can wait in the queue, so its export can start later than that time.
 - The plugin sets no deadline for `Export` or `Flush`. While one call

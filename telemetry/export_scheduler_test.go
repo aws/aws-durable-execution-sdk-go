@@ -448,12 +448,11 @@ func TestScheduler_WorkerRestartsAfterExit(t *testing.T) {
 	}
 }
 
-// TestScheduler_ExportReceivesHookContext asserts that Export receives the
-// context of the hook that scheduled the record while that context has not
-// ended.
-func TestScheduler_ExportReceivesHookContext(t *testing.T) {
-	deadline := time.Now().Add(time.Hour)
-	ctx, cancel := context.WithDeadline(context.WithValue(t.Context(), probeCtxKey{}, "end"), deadline)
+// TestScheduler_ExportContextOutlivesHookContext asserts that Export
+// receives the values of the context of the hook that scheduled the
+// record, without the deadline of that context.
+func TestScheduler_ExportContextOutlivesHookContext(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.WithValue(t.Context(), probeCtxKey{}, "end"), time.Now().Add(time.Hour))
 	defer cancel()
 	probe := &schedulerProbe{}
 	factory := New(Config{EmitMode: EmitAlways, Exporters: []Exporter{probe}})
@@ -469,9 +468,39 @@ func TestScheduler_ExportReceivesHookContext(t *testing.T) {
 	if value, _ := got.Value(probeCtxKey{}).(string); value != "end" {
 		t.Errorf("Export context value = %q, want the value of the hook context", value)
 	}
-	if gotDeadline, ok := got.Deadline(); !ok || !gotDeadline.Equal(deadline) {
-		t.Errorf("Export context deadline = (%v, %v), want the deadline of the hook context %v", gotDeadline, ok, deadline)
+	if gotDeadline, ok := got.Deadline(); ok {
+		t.Errorf("Export context has the deadline %v, want no deadline", gotDeadline)
 	}
+}
+
+// TestScheduler_HookContextEndDoesNotCancelExport ends the context of an
+// invocation while the Export call of its end record is in progress. The
+// context that Export received must not end.
+func TestScheduler_HookContextEndDoesNotCancelExport(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probe := &schedulerProbe{}
+	entered, release := blockFirstExport(t, probe)
+	factory := New(Config{EmitMode: EmitOnComplete, Exporters: []Exporter{probe}})
+	arn := testArn("cancel")
+	plugin := createTestPlugin(t, ctx, factory, durable.InvocationHookInfo{ExecutionArn: arn})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		plugin.OnInvocationEnd(ctx, durable.InvocationEndHookInfo{ExecutionArn: arn, Status: durable.PluginInvocationSucceeded})
+	}()
+	awaitSignal(t, entered)
+
+	cancel()
+	awaitSignal(t, done)
+	exports := probe.exportsOf(arn)
+	if len(exports) != 1 {
+		t.Fatalf("got %d exports, want 1", len(exports))
+	}
+	if err := exports[0].ctx.Err(); err != nil {
+		t.Errorf("the context of the Export call in progress ended with the hook context: %v", err)
+	}
+	release()
 }
 
 // exportOnlyExporter implements Exporter and not Flusher.

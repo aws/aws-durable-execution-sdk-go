@@ -318,10 +318,10 @@ done. It also returns when the invocation's `ctx` ends first. A record that is
 still queued at that time is exported later, when the goroutine reaches it,
 and flushed.
 
-`Export` receives the `ctx` of the hook that queued the record. If that `ctx`
-has already ended when the export starts, `Export` receives a context with the
-same values that is never canceled. A `ctx` that ends while `Export` is in
-progress is not replaced. `Flush` receives no context.
+`Export` receives a context with the values of the `ctx` of the hook that
+queued the record. That context is never canceled and has no deadline. So the
+end of the invocation does not cancel an `Export` call. `Flush` receives no
+context.
 
 The plugin sets no deadline for either call. While one call blocks, the plugin
 exports no other record. So an exporter that can block must apply a timeout of

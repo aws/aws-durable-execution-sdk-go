@@ -92,9 +92,8 @@ func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record
 //
 // finish also returns when ctx ends. The request stays with the
 // scheduler then. A record that the worker has not taken yet is still
-// exported, with a context that is never canceled; see exportSlot. A
-// record whose Export call is in progress keeps the context of its hook,
-// which has ended. The worker flushes after either.
+// exported. An Export call that is in progress is not canceled; see
+// exportSlot. The worker flushes after either.
 func (s *exportScheduler) finish(ctx context.Context, slot *exportSlot) {
 	done := make(chan struct{})
 	s.mu.Lock()
@@ -216,11 +215,12 @@ func (s *exportScheduler) exportAwaited() {
 // exportSlot exports the pending record of slot. The caller has removed
 // slot from the queue.
 //
-// Export receives the context of the hook that scheduled the record. If
-// that context has already ended, the invocation returned before the
-// worker reached its record. An exporter that honors the context would
-// then fail at once. So Export receives a context with the same values
-// that is never canceled.
+// The context of the hook that scheduled the record ends when its
+// invocation returns. The worker can reach the record before or after
+// that time. An exporter that honors the context would fail on a context
+// that has ended, and the record would be lost. So Export receives a
+// context with the values of the hook context that is never canceled and
+// has no deadline.
 func (s *exportScheduler) exportSlot(slot *exportSlot) {
 	s.mu.Lock()
 	record, ctx := slot.pending, slot.ctx
@@ -228,10 +228,7 @@ func (s *exportScheduler) exportSlot(slot *exportSlot) {
 	slot.exporting = true
 	s.mu.Unlock()
 
-	if ctx.Err() != nil {
-		ctx = context.WithoutCancel(ctx)
-	}
-	s.exportRecord(ctx, *record)
+	s.exportRecord(context.WithoutCancel(ctx), *record)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
