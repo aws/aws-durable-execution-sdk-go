@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Changed: the telemetry plugin calls its exporters one at a time
+### Changed: the telemetry plugin calls each exporter one call at a time
 
 This is a breaking change to the `telemetry.Flusher` interface and to the
 timing of exporter calls. It fixes issue #165.
@@ -20,8 +20,8 @@ record at a time and makes every `Flush` call:
   record at the same time.
 - `Flusher` is now `Flush() error`. Before, it was
   `Flush(ctx context.Context) error`. A type with the old method still
-  compiles as an `Exporter`, and the plugin no longer calls that method.
-  Remove the parameter to restore the call.
+  compiles as an `Exporter`. The plugin no longer calls that method. Remove
+  the parameter to restore the call.
 - `Flush` runs when a sampled-in invocation ends, also when the invocation
   end emits no record. Before, it ran after every exported record.
   Invocations that end at the same time can share one `Flush` call.
@@ -531,10 +531,9 @@ invocations.
 
 Each `telemetry.TelemetryPlugin.CreatePlugin` call now allocates fresh invocation
 state. Concurrent invocations through one factory no longer share records,
-operation indexes, sampling decisions, mutexes, or on-change dispatch bookkeeping.
-Each invocation waits for its own in-flight on-change dispatches before its final
-emission. Exporters remain shared. Exporter concurrency and scheduling are separate
-follow-up work.
+operation indexes, sampling decisions, or mutexes. Exporters remain shared. See
+"Changed: the telemetry plugin calls each exporter one call at a time" above for
+how the plugin calls them.
 
 Resumed telemetry records now initialize operations from the full invocation-start
 snapshot, not only externally updated operations. Full-tree records include

@@ -92,8 +92,8 @@ changes. Each new invocation replays checkpointed results, so it calls the
 `Result` transform again. Transforms run while the plugin holds its
 per-invocation lock. So a transform should return quickly and must not block.
 
-Exporters are shared too. One `TelemetryPlugin` calls its exporters one at a
-time, for every invocation it serves. See
+Exporters are shared too. One `TelemetryPlugin` calls the `Export` and `Flush`
+methods of one exporter value one at a time, for every invocation it serves. See
 [Export order and concurrency](#export-order-and-concurrency).
 
 ## Configuration
@@ -321,10 +321,11 @@ and flushed.
 `Export` receives the `ctx` of the hook that queued the record. If that `ctx`
 has already ended when the export starts, `Export` receives a context with the
 same values that is never canceled. A `ctx` that ends while `Export` is in
-progress is not replaced. `Flush` receives no context. The plugin
-sets no deadline for either call. So an exporter that can block must apply a
-timeout of its own: while one call blocks, no other record of the plugin is
-exported.
+progress is not replaced. `Flush` receives no context.
+
+The plugin sets no deadline for either call. While one call blocks, the plugin
+exports no other record. So an exporter that can block must apply a timeout of
+its own.
 
 ### LambdaLog (default)
 
