@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Fixed: the DynamoDB exporter limits the item size
+
+This fixes issue #212. Before, `DynamoDBExporter` truncated a record only when
+its by-name JSON was over `MaxRecordSizeBytes()`. DynamoDB limits the size of
+the item, which can be larger than the JSON: a list element costs one byte
+more than its JSON comma. So a record could skip truncation and fail
+`PutItem`, and the record was lost.
+
+Now truncation compares the size of the written item, key attributes
+included, with the limit. The size follows the rules in DynamoDB's "DynamoDB
+item sizes and formats". The limit's default and its configuration are
+unchanged.
+
+- New interface `MeasuringSizeLimiter`: `SizeLimiter` plus
+  `MeasureRecordSize(Record) (int, error)`. The plugin truncates an exporter
+  that implements it by that size, in place of `Render`.
+- New method `DynamoDBExporter.MeasureRecordSize`.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It
