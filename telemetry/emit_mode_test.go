@@ -243,13 +243,19 @@ func TestPlugin_ContinuingInvocation_LeavesRecordRunning(t *testing.T) {
 	for _, status := range []durable.PluginInvocationStatus{durable.PluginInvocationPending, durable.PluginInvocationRetrying} {
 		for _, mode := range []EmitMode{EmitOnComplete, EmitAlways, EmitOnChange} {
 			t.Run(string(status)+"/"+string(mode), func(t *testing.T) {
-				exp := &capturingExporter{}
+				exp := &capturingExporter{exported: make(chan struct{}, 2)}
 				ctx := t.Context()
 				factory := New(Config{EmitMode: mode, Exporters: []Exporter{exp}})
 				plugin := startTestPlugin(t, ctx, factory, durable.InvocationHookInfo{
 					ExecutionArn:            "arn:aws:lambda:us-east-1:123456789012:function:fn:1/durable-execution/name/id",
 					ExecutionStartTimestamp: time.Now(),
 				})
+				if mode == EmitOnChange {
+					// The end record replaces a start record that is
+					// still queued. So the test waits for the export
+					// of the start record.
+					awaitSignal(t, exp.exported)
+				}
 				plugin.OnInvocationEnd(ctx, durable.InvocationEndHookInfo{
 					Status:         status,
 					ExecutionError: errors.New("transient"),

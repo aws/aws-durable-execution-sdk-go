@@ -305,7 +305,7 @@ func TestDynamoDBExporter_SizeLimit_SizesByNameRendering(t *testing.T) {
 
 	fake := &fakeDynamoDBAPI{}
 	exp := &DynamoDBExporter{API: fake, TableName: "telemetry", MaxSizeBytes: limit}
-	(&TelemetryPlugin{exporters: []Exporter{exp}}).dispatch(context.Background(), rec)
+	newExportScheduler([]Exporter{exp}).exportRecord(context.Background(), rec)
 
 	if len(fake.calls) != 1 {
 		t.Fatalf("expected 1 PutItem call, got %d", len(fake.calls))
@@ -340,7 +340,7 @@ func TestDynamoDBExporter_SizeLimit_TruncatesByNameRendering(t *testing.T) {
 
 	fake := &fakeDynamoDBAPI{}
 	exp := &DynamoDBExporter{API: fake, TableName: "telemetry", MaxSizeBytes: len(byName) - 1000}
-	(&TelemetryPlugin{exporters: []Exporter{exp}}).dispatch(context.Background(), rec)
+	newExportScheduler([]Exporter{exp}).exportRecord(context.Background(), rec)
 
 	if len(fake.calls) != 1 {
 		t.Fatalf("expected 1 PutItem call, got %d", len(fake.calls))

@@ -61,13 +61,15 @@ type TelemetryPlugin struct {
 	emitMode        EmitMode
 	operationDetail OperationDetail
 	samplingRate    float64
-	exporters       []Exporter
 	content         ContentConfig
+
+	// scheduler calls the exporters. Every invocation shares it.
+	scheduler *exportScheduler
 }
 
 // telemetryInvocation owns the mutable state of one invocation.
 // The hooks and log enrichment can overlap within that invocation.
-// So mu protects the record, the result cache, and dispatch bookkeeping.
+// So mu protects the record, the result cache, and ended.
 //
 // The plugin keeps no state of its own for an operation, except the result
 // cache. Each hook receives the full set of checkpointed operations. The
@@ -84,19 +86,15 @@ type telemetryInvocation struct {
 	// text match, and the Result transform runs only when one changes.
 	results map[string]recordedResult
 
-	// ended prevents new on-change dispatches once invocation finalization starts.
-	// Protected by mu, so every WaitGroup Add precedes the final Wait.
+	// ended is set when onInvocationEnd starts. No running record is
+	// scheduled after that. A record is scheduled while mu is held, and
+	// ended is set while mu is held. So the record that onInvocationEnd
+	// schedules is the last record of the invocation.
 	ended bool
 
-	// onChangeDispatching/onChangeDirty implement EmitOnChange's
-	// coalescing behavior: at most one dispatch goroutine runs at a
-	// time per Plugin instance.
-	onChangeDispatching bool
-	onChangeDirty       bool
-
-	// onChangeWG lets OnInvocationEnd wait for any in-flight on-change
-	// dispatch to finish before sending the final terminal record.
-	onChangeWG sync.WaitGroup
+	// slot is the invocation's place in the export queue. The
+	// scheduler's mutex protects its fields, not mu.
+	slot *exportSlot
 
 	// lastEmittedMs is the Unix millisecond of the last emitted record.
 	// See nextEmittedAtLocked.
@@ -139,8 +137,8 @@ func New(cfg Config) *TelemetryPlugin {
 		emitMode:        emitMode,
 		operationDetail: operationDetail,
 		samplingRate:    samplingRate,
-		exporters:       exporters,
 		content:         cfg.Content,
+		scheduler:       newExportScheduler(exporters),
 	}
 }
 
@@ -149,8 +147,9 @@ func New(cfg Config) *TelemetryPlugin {
 var _ durable.PluginFactory = (*TelemetryPlugin)(nil)
 
 // CreatePlugin returns hooks bound to fresh invocation-local state.
-// Configuration and exporters remain shared on the factory. The record,
-// mutex, and on-change dispatch state belong to the returned plugin alone.
+// Configuration, exporters, and the export scheduler remain shared on the
+// factory. The record, mutex, and export slot belong to the returned plugin
+// alone.
 //
 // The sampling decision is computed here from the execution ARN. So the
 // same execution has the same decision across invocations. A sampled-out
@@ -162,6 +161,7 @@ func (p *TelemetryPlugin) CreatePlugin(_ context.Context, info durable.Invocatio
 		env:     p,
 		record:  NewRecord(info.ExecutionArn),
 		results: make(map[string]recordedResult),
+		slot:    &exportSlot{},
 	}
 	inv.record.FunctionName = functionName
 	inv.record.FunctionQualifier = qualifier
@@ -291,9 +291,8 @@ func (p *telemetryInvocation) onInvocationStart(ctx context.Context, info durabl
 		return
 	}
 	p.mu.Lock()
-	p.setOperationsLocked(info.Operations)
-	p.mu.Unlock()
-	p.scheduleOnChangeDispatch(ctx)
+	defer p.mu.Unlock()
+	p.scheduleRunningLocked(ctx, info.Operations)
 }
 
 // onOperationChange emits a running record after a checkpoint response
@@ -306,9 +305,24 @@ func (p *telemetryInvocation) onInvocationStart(ctx context.Context, info durabl
 // operations, and replacing the whole list keeps the newest status.
 func (p *telemetryInvocation) onOperationChange(ctx context.Context, info durable.OperationChangeHookInfo) {
 	p.mu.Lock()
-	p.setOperationsLocked(info.Operations)
-	p.mu.Unlock()
-	p.scheduleOnChangeDispatch(ctx)
+	defer p.mu.Unlock()
+	p.scheduleRunningLocked(ctx, info.Operations)
+}
+
+// scheduleRunningLocked schedules a running record that lists the
+// operations of snapshot. It does not wait for the export. A record that
+// is still queued when the next one is scheduled is replaced and never
+// exported; see exportSlot. Called with p.mu held.
+//
+// It does nothing once onInvocationEnd has started; see ended.
+func (p *telemetryInvocation) scheduleRunningLocked(ctx context.Context, snapshot map[string]durable.OperationHookInfo) {
+	if p.ended {
+		return
+	}
+	p.setOperationsLocked(snapshot)
+	record := p.snapshotRecordLocked()
+	record.EmittedAt = p.nextEmittedAtLocked()
+	p.env.scheduler.schedule(ctx, p.slot, record)
 }
 
 // setOperationsLocked replaces the record's operation list with the
@@ -373,8 +387,8 @@ func orderedOperationIDs(ops map[string]durable.OperationHookInfo) []string {
 }
 
 // onInvocationEnd builds the record's operation list from info.Operations,
-// finalizes the record with the terminal outcome, and emits to exporters if
-// the emit mode allows. A pending or retrying outcome
+// finalizes the record with the terminal outcome, and schedules it if the
+// emit mode allows. A pending or retrying outcome
 // means the execution continues in a later invocation, so it leaves the
 // record running; EmitAlways and EmitOnChange still emit a record for it.
 //
@@ -382,31 +396,35 @@ func orderedOperationIDs(ops map[string]durable.OperationHookInfo) []string {
 // ends. So the emitted record does not depend on the delivery of the last
 // OnOperationChange, which the SDK drops when the invocation's context ends
 // first.
+//
+// The hook then waits until the invocation's last record was handed to
+// every exporter and the exporters that implement Flusher were flushed,
+// or until ctx ends. It waits for the flush also when it scheduled no
+// record. See exportScheduler.finish.
 func (p *telemetryInvocation) onInvocationEnd(ctx context.Context, info durable.InvocationEndHookInfo) {
+	p.finalize(ctx, info)
+	p.env.scheduler.finish(ctx, p.slot)
+}
+
+// finalize schedules the last record of the invocation if the emit mode
+// allows. It sets ended, so no running record is scheduled after it.
+func (p *telemetryInvocation) finalize(ctx context.Context, info durable.InvocationEndHookInfo) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.ended = true
-	p.mu.Unlock()
 
 	continuing := info.Status == durable.PluginInvocationPending || info.Status == durable.PluginInvocationRetrying
 	if continuing && !p.env.shouldEmit(StatusRunning) {
 		return
 	}
 
-	// Finish this invocation's on-change dispatches before the last record
-	// is built. ended is set, so no new dispatch starts. The last record is
-	// therefore emitted after every other record of the invocation.
-	p.onChangeWG.Wait()
-
-	p.mu.Lock()
 	p.setOperationsLocked(info.Operations)
 	if continuing {
 		// The execution continues after this invocation: keep the
 		// running status and leave the end timestamp unset.
 		record := p.snapshotRecordLocked()
 		record.EmittedAt = p.nextEmittedAtLocked()
-		p.mu.Unlock()
-
-		p.env.dispatch(ctx, record)
+		p.env.scheduler.schedule(ctx, p.slot, record)
 		return
 	}
 
@@ -416,7 +434,6 @@ func (p *telemetryInvocation) onInvocationEnd(ctx context.Context, info durable.
 		d := now.Sub(*p.record.StartTimestamp).Milliseconds()
 		p.record.DurationMs = &d
 	}
-	// Refresh EmittedAt to the actual emission time.
 	p.record.EmittedAt = p.nextEmittedAtLocked()
 
 	if info.Status == durable.PluginInvocationSucceeded {
@@ -429,14 +446,11 @@ func (p *telemetryInvocation) onInvocationEnd(ctx context.Context, info durable.
 		}
 	}
 
-	// Take a snapshot for emission.
 	record := p.snapshotRecordLocked()
-	p.mu.Unlock()
-
 	if !p.env.shouldEmit(record.Status) {
 		return
 	}
-	p.env.dispatch(ctx, record)
+	p.env.scheduler.schedule(ctx, p.slot, record)
 }
 
 // enrichLogContext adds execution metadata to the log context.
@@ -568,85 +582,9 @@ func (p *TelemetryPlugin) shouldEmit(status Status) bool {
 		return true
 	case EmitOnChange:
 		// EmitOnChange also emits running records between invocation
-		// start and end, through scheduleOnChangeDispatch.
+		// start and end, through scheduleRunningLocked.
 		return true
 	default:
 		return status == StatusSucceeded || status == StatusFailed
-	}
-}
-
-// scheduleOnChangeDispatch implements EmitOnChange's coalescing: at most
-// one dispatch goroutine runs at a time. Its two callers, onInvocationStart
-// and onOperationChange, call it only in EmitOnChange.
-func (p *telemetryInvocation) scheduleOnChangeDispatch(ctx context.Context) {
-	p.mu.Lock()
-	if p.ended {
-		p.mu.Unlock()
-		return
-	}
-	if p.onChangeDispatching {
-		p.onChangeDirty = true
-		p.mu.Unlock()
-		return
-	}
-	p.onChangeDispatching = true
-	// Add while holding mu, before onInvocationEnd can set ended and
-	// begin waiting. Once ended is set, no new dispatch can be added.
-	p.onChangeWG.Add(1)
-	p.mu.Unlock()
-
-	go func() {
-		defer p.onChangeWG.Done()
-		for {
-			p.mu.Lock()
-			p.onChangeDirty = false
-			record := p.snapshotRecordLocked()
-			record.EmittedAt = p.nextEmittedAtLocked()
-			p.mu.Unlock()
-
-			p.env.dispatch(ctx, record)
-
-			p.mu.Lock()
-			stillDirty := p.onChangeDirty
-			if !stillDirty {
-				p.onChangeDispatching = false
-			}
-			p.mu.Unlock()
-			if !stillDirty {
-				return
-			}
-		}
-	}()
-}
-
-// dispatch sends record to every configured Exporter concurrently,
-// swallowing each exporter's error independently, then flushes every
-// Exporter that implements Flusher.
-func (p *TelemetryPlugin) dispatch(ctx context.Context, record Record) {
-	var wg sync.WaitGroup
-	wg.Add(len(p.exporters))
-	for _, exp := range p.exporters {
-		exp := exp
-		go func() {
-			defer wg.Done()
-			defer func() { _ = recover() }()
-			toSend := record
-			if rl, ok := exp.(RenderingSizeLimiter); ok {
-				toSend = Truncate(toSend, rl.MaxRecordSizeBytes(), rl.Render)
-			} else if limiter, ok := exp.(SizeLimiter); ok {
-				toSend = Truncate(toSend, limiter.MaxRecordSizeBytes(), nil)
-			}
-			_ = exp.Export(ctx, toSend)
-		}()
-	}
-	wg.Wait()
-
-	for _, exp := range p.exporters {
-		if f, ok := exp.(Flusher); ok {
-			func() {
-				defer func() { _ = recover() }()
-				_ = f.Flush(ctx)
-			}()
-		}
 	}
 }
