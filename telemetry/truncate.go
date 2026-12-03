@@ -20,13 +20,31 @@ func defaultRenderer(record Record) ([]byte, error) {
 //
 // When maxBytes <= 0, returns record unchanged (truncation disabled).
 func Truncate(record Record, maxBytes int, render Renderer) Record {
-	if maxBytes <= 0 {
-		return record
-	}
 	if render == nil {
 		render = defaultRenderer
 	}
-	if fits(record, maxBytes, render) {
+	return truncate(record, maxBytes, renderedSize(render))
+}
+
+// sizer returns the size of record that truncate compares with the limit.
+type sizer func(Record) (int, error)
+
+// renderedSize returns a sizer that measures the length of render's output.
+func renderedSize(render Renderer) sizer {
+	return func(record Record) (int, error) {
+		b, err := render(record)
+		return len(b), err
+	}
+}
+
+// truncate implements Truncate with the record size given by size, so an
+// exporter that implements MeasuringSizeLimiter is truncated by its own
+// measure. See Truncate for the drop order.
+func truncate(record Record, maxBytes int, size sizer) Record {
+	if maxBytes <= 0 {
+		return record
+	}
+	if fitsSize(record, maxBytes, size) {
 		return record
 	}
 
@@ -86,7 +104,7 @@ func Truncate(record Record, maxBytes int, render Renderer) Record {
 		if any {
 			candidate.Truncated = true
 		}
-		return fits(candidate, maxBytes, render)
+		return fitsSize(candidate, maxBytes, size)
 	})
 	// When j > n, clearing every Result still doesn't fit; apply all,
 	// then Step 2. Otherwise the search rendered j and it fit.
@@ -111,7 +129,7 @@ func Truncate(record Record, maxBytes int, render Renderer) Record {
 			return candidate
 		}
 		fitsAfter := func(k int) bool {
-			return fits(dropOldest(k), maxBytes, render)
+			return fitsSize(dropOldest(k), maxBytes, size)
 		}
 
 		k := 1 + sort.Search(n, func(i int) bool { return fitsAfter(i + 1) })
@@ -126,7 +144,7 @@ func Truncate(record Record, maxBytes int, render Renderer) Record {
 		record.Input = nil
 		record.Truncated = true
 		record.DroppedInput = true
-		if fits(record, maxBytes, render) {
+		if fitsSize(record, maxBytes, size) {
 			return record
 		}
 	}
@@ -140,9 +158,15 @@ func Truncate(record Record, maxBytes int, render Renderer) Record {
 
 // fits reports whether record's rendered size is within maxBytes.
 func fits(record Record, maxBytes int, render Renderer) bool {
-	b, err := render(record)
+	return fitsSize(record, maxBytes, renderedSize(render))
+}
+
+// fitsSize reports whether size(record) is within maxBytes. A record that
+// cannot be sized does not fit.
+func fitsSize(record Record, maxBytes int, size sizer) bool {
+	n, err := size(record)
 	if err != nil {
 		return false
 	}
-	return len(b) <= maxBytes
+	return n <= maxBytes
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -12,8 +13,9 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-// DefaultMaxRecordSizeBytesDynamoDB is the default maximum record size
-// in bytes for the DynamoDBExporter (DynamoDB 400 KB item limit).
+// DefaultMaxRecordSizeBytesDynamoDB is the default maximum item size in
+// bytes for the DynamoDBExporter (DynamoDB 400 KB item limit). See
+// DynamoDBExporter.MeasureRecordSize for how the item is measured.
 const DefaultMaxRecordSizeBytesDynamoDB = 400 * 1024
 
 // DynamoDBAPI is the subset of *dynamodb.Client this package depends on,
@@ -48,6 +50,10 @@ type DynamoDBAPI interface {
 // A number is written as an N attribute with the exact digits of the
 // record JSON. If DynamoDB rejects a number, PutItem fails and Export
 // returns that error.
+//
+// MaxSizeBytes limits the size of the written item, key attributes
+// included, as MeasureRecordSize computes it, not the length of the
+// record JSON.
 type DynamoDBExporter struct {
 	// API is the underlying DynamoDB client. Required.
 	API DynamoDBAPI
@@ -83,6 +89,43 @@ func (e *DynamoDBExporter) Export(ctx context.Context, record Record) error {
 		return fmt.Errorf("telemetry.DynamoDBExporter: TableName is required")
 	}
 
+	item, err := e.item(record)
+	if err != nil {
+		return err
+	}
+
+	_, err = e.API.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(e.TableName),
+		Item:      item,
+	})
+	if err != nil {
+		return fmt.Errorf("telemetry.DynamoDBExporter: PutItem: %w", err)
+	}
+	return nil
+}
+
+// MeasureRecordSize implements MeasuringSizeLimiter. It returns the size
+// of the item that Export writes for record, key attributes included,
+// computed with the rules in the DynamoDB developer guide's "DynamoDB item
+// sizes and formats". So truncation compares the item size, not the length
+// of the record JSON, with MaxRecordSizeBytes. The two can differ in either
+// direction: for example, a list element costs one byte more than its JSON
+// comma.
+func (e *DynamoDBExporter) MeasureRecordSize(record Record) (int, error) {
+	item, err := e.item(record)
+	if err != nil {
+		return 0, err
+	}
+	size, err := itemSize(item)
+	if err != nil {
+		return 0, fmt.Errorf("telemetry.DynamoDBExporter: %w", err)
+	}
+	return size, nil
+}
+
+// item builds the item that Export writes for record. Export and
+// MeasureRecordSize both use it, so the measured item is the written one.
+func (e *DynamoDBExporter) item(record Record) (map[string]ddbtypes.AttributeValue, error) {
 	pk := e.PartitionKeyField
 	if pk == "" {
 		pk = "pk"
@@ -90,11 +133,11 @@ func (e *DynamoDBExporter) Export(ctx context.Context, record Record) error {
 
 	rendered, err := e.Render(record)
 	if err != nil {
-		return fmt.Errorf("telemetry.DynamoDBExporter: rendering record: %w", err)
+		return nil, fmt.Errorf("telemetry.DynamoDBExporter: rendering record: %w", err)
 	}
 	item, err := dynamoDBItem(rendered)
 	if err != nil {
-		return fmt.Errorf("telemetry.DynamoDBExporter: %w", err)
+		return nil, fmt.Errorf("telemetry.DynamoDBExporter: %w", err)
 	}
 
 	item[pk] = &ddbtypes.AttributeValueMemberS{Value: record.ExecutionArn}
@@ -107,15 +150,7 @@ func (e *DynamoDBExporter) Export(ctx context.Context, record Record) error {
 		}
 		item[sk] = &ddbtypes.AttributeValueMemberS{Value: formatTimestamp(record.EmittedAt)}
 	}
-
-	_, err = e.API.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(e.TableName),
-		Item:      item,
-	})
-	if err != nil {
-		return fmt.Errorf("telemetry.DynamoDBExporter: PutItem: %w", err)
-	}
-	return nil
+	return item, nil
 }
 
 // MaxRecordSizeBytes implements SizeLimiter, returning e.MaxSizeBytes or
@@ -129,9 +164,8 @@ func (e *DynamoDBExporter) MaxRecordSizeBytes() int {
 
 // Render implements RenderingSizeLimiter. It returns the record rendered
 // with OperationsFormatByName. Export calls Render and converts the
-// returned JSON into item attributes, so truncation sizes the record in
-// the shape the item carries. The size is the length of the JSON text,
-// not the size of the item.
+// returned JSON into item attributes. Truncation sizes the record with
+// MeasureRecordSize, not with the length of Render's output.
 func (e *DynamoDBExporter) Render(record Record) ([]byte, error) {
 	return RenderRecord(record, OperationsFormatByName)
 }
@@ -156,4 +190,72 @@ func dynamoDBItem(rendered []byte) (map[string]ddbtypes.AttributeValue, error) {
 		return nil, fmt.Errorf("converting record to item attributes: %w", err)
 	}
 	return item, nil
+}
+
+// itemSize returns the size of item by the rules in the DynamoDB developer
+// guide's "DynamoDB item sizes and formats": the UTF-8 length of each
+// attribute name plus the size of its value.
+func itemSize(item map[string]ddbtypes.AttributeValue) (int, error) {
+	size := 0
+	for name, value := range item {
+		n, err := attributeValueSize(value)
+		if err != nil {
+			return 0, err
+		}
+		size += len(name) + n
+	}
+	return size, nil
+}
+
+// attributeValueSize returns the size of an attribute value, without its
+// name. dynamoDBItem produces only the S, N, BOOL, NULL, L and M types. A
+// list or map costs 3 bytes plus 1 byte per element, and a map element
+// also counts its key.
+func attributeValueSize(value ddbtypes.AttributeValue) (int, error) {
+	switch v := value.(type) {
+	case *ddbtypes.AttributeValueMemberS:
+		return len(v.Value), nil
+	case *ddbtypes.AttributeValueMemberN:
+		return numberSize(v.Value), nil
+	case *ddbtypes.AttributeValueMemberBOOL, *ddbtypes.AttributeValueMemberNULL:
+		return 1, nil
+	case *ddbtypes.AttributeValueMemberL:
+		size := 3
+		for _, elem := range v.Value {
+			n, err := attributeValueSize(elem)
+			if err != nil {
+				return 0, err
+			}
+			size += 1 + n
+		}
+		return size, nil
+	case *ddbtypes.AttributeValueMemberM:
+		size := 3
+		for key, elem := range v.Value {
+			n, err := attributeValueSize(elem)
+			if err != nil {
+				return 0, err
+			}
+			size += 1 + len(key) + n
+		}
+		return size, nil
+	default:
+		return 0, fmt.Errorf("measuring item: unsupported attribute type %T", value)
+	}
+}
+
+// numberSize returns the size of an N value, such as "-1230.0" or
+// "1.5e-3": 1 byte per two significant digits, plus 1 byte. The
+// significant digits are the digits of the mantissa without leading and
+// trailing zeros, so zero has none.
+func numberSize(number string) int {
+	mantissa, _, _ := strings.Cut(strings.ToLower(number), "e")
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, mantissa)
+	significant := len(strings.Trim(digits, "0"))
+	return (significant+1)/2 + 1
 }

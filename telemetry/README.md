@@ -483,7 +483,11 @@ name that equals a record key, for example `PartitionKeyField: "executionName"`,
 holds the key value.
 
 Size limit: 400 KB (configurable via `MaxSizeBytes`). The exporter implements
-`RenderingSizeLimiter`, so truncation sizes the by-name record JSON.
+`MeasuringSizeLimiter`, so the limit applies to the size of the written item,
+key attributes included, computed with the rules in DynamoDB's
+[item size documentation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html),
+not to the length of the record JSON. The two can differ in either direction:
+for example, a list element costs one byte more than its JSON comma.
 
 ### OpenSearch
 
@@ -550,6 +554,7 @@ Optional interfaces an exporter may additionally implement:
 - `Flusher` - flush buffered data before the invocation returns.
 - `SizeLimiter` - opt into size-based truncation with a `MaxRecordSizeBytes() int` method.
 - `RenderingSizeLimiter` - `SizeLimiter` plus a `Render(Record) ([]byte, error)` method for format-aware size checking.
+- `MeasuringSizeLimiter` - `SizeLimiter` plus a `MeasureRecordSize(Record) (int, error)` method, for a destination that limits a size other than the length of the bytes sent.
 
 ```go
 type MyExporter struct{}
@@ -611,7 +616,9 @@ same format.
 Exporters that implement `SizeLimiter` trigger automatic record truncation when
 the record exceeds their limit. The size is measured on the `json.Marshal` form
 of the record. An exporter that also implements `RenderingSizeLimiter` is
-measured on its own `Render` output instead, which is the form it sends.
+measured on its own `Render` output instead, which is the form it sends. An
+exporter that implements `MeasuringSizeLimiter` is measured by its own
+`MeasureRecordSize`, such as the DynamoDB item size.
 
 Truncation removes content in this order. Each step runs only when the record
 is still over the limit after the previous step:

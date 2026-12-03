@@ -468,3 +468,163 @@ func TestDynamoDBExporter_MaxRecordSizeBytes(t *testing.T) {
 		t.Errorf("expected 100, got %d", got)
 	}
 }
+
+// TestDynamoDBExporter_SizeLimit_ItemSizeNotJSONSize sends a record whose
+// JSON fits the default limit but whose DynamoDB item does not. The input
+// is 130,000 empty arrays: 3 bytes each as JSON ("[],"), but 4 bytes each
+// as a list element (1 byte of element overhead plus 3 bytes for the
+// empty list), so the item is about 520 KB. The plugin must size the
+// item, so it drops the input.
+func TestDynamoDBExporter_SizeLimit_ItemSizeNotJSONSize(t *testing.T) {
+	rec := telemetry1Record()
+	rec.Input = json.RawMessage("[" + strings.Repeat("[],", 129_999) + "[]]")
+	rendered, err := RenderRecord(rec, OperationsFormatByName)
+	if err != nil {
+		t.Fatalf("RenderRecord: %v", err)
+	}
+	if len(rendered) > DefaultMaxRecordSizeBytesDynamoDB {
+		t.Fatalf("test setup: record JSON %d bytes must fit the default limit %d", len(rendered), DefaultMaxRecordSizeBytesDynamoDB)
+	}
+
+	fake := &fakeDynamoDBAPI{}
+	exp := &DynamoDBExporter{API: fake, TableName: "telemetry"}
+	(&TelemetryPlugin{exporters: []Exporter{exp}}).dispatch(context.Background(), rec)
+
+	if len(fake.calls) != 1 {
+		t.Fatalf("expected 1 PutItem call, got %d", len(fake.calls))
+	}
+	item := fake.calls[0].Item
+	if _, present := item["input"]; present {
+		t.Error("expected the input attribute to be dropped")
+	}
+	for _, key := range []string{"truncated", "droppedInput"} {
+		if v, ok := item[key].(*ddbtypes.AttributeValueMemberBOOL); !ok || !v.Value {
+			t.Errorf("%s = %#v, want BOOL true", key, item[key])
+		}
+	}
+	if size, err := itemSize(item); err != nil || size > DefaultMaxRecordSizeBytesDynamoDB {
+		t.Errorf("itemSize(written item) = %d, %v; want at most %d", size, err, DefaultMaxRecordSizeBytesDynamoDB)
+	}
+}
+
+// TestItemSize checks the size of each attribute type against the rules in
+// the DynamoDB developer guide's "DynamoDB item sizes and formats". The
+// values match the Python SDK's test of the same rules.
+func TestItemSize(t *testing.T) {
+	item := map[string]ddbtypes.AttributeValue{
+		"executionArn": &ddbtypes.AttributeValueMemberS{Value: "arn"},     // 12 + 3 = 15
+		"emittedAt":    &ddbtypes.AttributeValueMemberS{Value: "t1"},      // 9 + 2 = 11
+		"s":            &ddbtypes.AttributeValueMemberS{Value: "é"},       // 1 + 2 UTF-8 bytes = 3
+		"n":            &ddbtypes.AttributeValueMemberN{Value: "-1230.0"}, // 1 + (3 significant digits: 2) + 1 = 4
+		"z":            &ddbtypes.AttributeValueMemberN{Value: "0"},       // 1 + (no significant digits) + 1 = 2
+		"ok":           &ddbtypes.AttributeValueMemberBOOL{Value: true},   // 2 + 1 = 3
+		"none":         &ddbtypes.AttributeValueMemberNULL{Value: true},   // 4 + 1 = 5
+		"l":            &ddbtypes.AttributeValueMemberL{},                 // 1 + 3 = 4
+		// 1 + 3 + one element (1 + "k" 1 + list 3 + one element (1 + 2)) = 12
+		"m": &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{
+			"k": &ddbtypes.AttributeValueMemberL{Value: []ddbtypes.AttributeValue{
+				&ddbtypes.AttributeValueMemberN{Value: "1"},
+			}},
+		}},
+		"pk": &ddbtypes.AttributeValueMemberS{Value: "arn"}, // 2 + 3 = 5
+		"sk": &ddbtypes.AttributeValueMemberS{Value: "t1"},  // 2 + 2 = 4
+	}
+	if got, err := itemSize(item); err != nil || got != 68 {
+		t.Fatalf("itemSize = %d, %v; want 68", got, err)
+	}
+}
+
+func TestNumberSize(t *testing.T) {
+	for _, tc := range []struct {
+		number string
+		want   int
+	}{
+		{"0", 1},
+		{"-0.0", 1},
+		{"7", 2},
+		{"12", 2},
+		{"123", 3},
+		{"12345", 4},
+		{"100", 2},
+		{"0.00120", 2},
+		{"1e5", 2},
+		{"1.5E-3", 2},
+		{"-1230.0", 3},
+	} {
+		if got := numberSize(tc.number); got != tc.want {
+			t.Errorf("numberSize(%q) = %d, want %d", tc.number, got, tc.want)
+		}
+	}
+}
+
+func TestItemSize_UnsupportedAttributeType(t *testing.T) {
+	item := map[string]ddbtypes.AttributeValue{
+		"l": &ddbtypes.AttributeValueMemberL{Value: []ddbtypes.AttributeValue{
+			&ddbtypes.AttributeValueMemberB{Value: []byte("b")},
+		}},
+	}
+	if _, err := itemSize(item); err == nil {
+		t.Fatal("expected an error for a binary attribute")
+	}
+	item = map[string]ddbtypes.AttributeValue{
+		"m": &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{
+			"k": &ddbtypes.AttributeValueMemberSS{Value: []string{"a"}},
+		}},
+	}
+	if _, err := itemSize(item); err == nil {
+		t.Fatal("expected an error for a string set attribute")
+	}
+}
+
+// TestDynamoDBExporter_MeasureRecordSize_IsWrittenItemSize checks that
+// MeasureRecordSize measures the item Export writes, key attributes
+// included.
+func TestDynamoDBExporter_MeasureRecordSize_IsWrittenItemSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exp  *DynamoDBExporter
+	}{
+		{"default keys", &DynamoDBExporter{}},
+		{"no sort key", &DynamoDBExporter{SortKeyField: NoSortKey}},
+		{"key replaces a record attribute", &DynamoDBExporter{PartitionKeyField: "executionName"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeDynamoDBAPI{}
+			tc.exp.API = fake
+			tc.exp.TableName = "telemetry"
+			rec := telemetry1Record()
+			if err := tc.exp.Export(context.Background(), rec); err != nil {
+				t.Fatalf("Export: %v", err)
+			}
+			want, err := itemSize(fake.calls[0].Item)
+			if err != nil {
+				t.Fatalf("itemSize: %v", err)
+			}
+			got, err := tc.exp.MeasureRecordSize(rec)
+			if err != nil || got != want {
+				t.Fatalf("MeasureRecordSize = %d, %v; want %d", got, err, want)
+			}
+		})
+	}
+
+	withSK, err := (&DynamoDBExporter{}).MeasureRecordSize(telemetry1Record())
+	if err != nil {
+		t.Fatalf("MeasureRecordSize: %v", err)
+	}
+	withoutSK, err := (&DynamoDBExporter{SortKeyField: NoSortKey}).MeasureRecordSize(telemetry1Record())
+	if err != nil {
+		t.Fatalf("MeasureRecordSize: %v", err)
+	}
+	// "sk" (2) + "2026-11-13T18:00:00.021Z" (24).
+	if withSK-withoutSK != 26 {
+		t.Errorf("sort key adds %d bytes, want 26", withSK-withoutSK)
+	}
+}
+
+func TestDynamoDBExporter_MeasureRecordSize_RenderError(t *testing.T) {
+	rec := telemetry1Record()
+	rec.Input = json.RawMessage(`{`)
+	if _, err := (&DynamoDBExporter{}).MeasureRecordSize(rec); err == nil {
+		t.Fatal("expected an error for a record that cannot be rendered")
+	}
+}

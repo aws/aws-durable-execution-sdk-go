@@ -631,7 +631,9 @@ func (p *TelemetryPlugin) dispatch(ctx context.Context, record Record) {
 			defer wg.Done()
 			defer func() { _ = recover() }()
 			toSend := record
-			if rl, ok := exp.(RenderingSizeLimiter); ok {
+			if ml, ok := exp.(MeasuringSizeLimiter); ok {
+				toSend = truncate(toSend, ml.MaxRecordSizeBytes(), ml.MeasureRecordSize)
+			} else if rl, ok := exp.(RenderingSizeLimiter); ok {
 				toSend = Truncate(toSend, rl.MaxRecordSizeBytes(), rl.Render)
 			} else if limiter, ok := exp.(SizeLimiter); ok {
 				toSend = Truncate(toSend, limiter.MaxRecordSizeBytes(), nil)

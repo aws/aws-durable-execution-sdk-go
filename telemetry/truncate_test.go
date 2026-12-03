@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -42,5 +43,17 @@ func TestTruncate_InputOutput_EmptyRawMessageIsAbsent(t *testing.T) {
 				t.Errorf("DroppedOperations=%d, want 0", out.DroppedOperations)
 			}
 		})
+	}
+}
+
+// TestTruncate_SizeError_DoesNotFit checks that a record whose size cannot
+// be measured is treated as over the limit, as a record that cannot be
+// rendered is.
+func TestTruncate_SizeError_DoesNotFit(t *testing.T) {
+	rec := telemetry1Record()
+	out := truncate(rec, 1<<20, func(Record) (int, error) { return 0, errors.New("unmeasurable") })
+	if !out.Truncated || !out.DroppedInput || !out.DroppedOutput || out.DroppedOperations != len(rec.Operations) {
+		t.Fatalf("want everything droppable dropped, got Truncated=%v DroppedInput=%v DroppedOutput=%v DroppedOperations=%d",
+			out.Truncated, out.DroppedInput, out.DroppedOutput, out.DroppedOperations)
 	}
 }
