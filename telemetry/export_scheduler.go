@@ -72,7 +72,9 @@ func newExportScheduler(exporters []Exporter) *exportScheduler {
 }
 
 // schedule makes record the pending record of slot and returns without
-// waiting for the export. ctx is passed to Export; see exportSlot.
+// waiting for the export. Export receives a context that has the values
+// of ctx, is never canceled and has no deadline; see the exportSlot
+// method.
 func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,8 +94,8 @@ func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record
 //
 // finish also returns when ctx ends. The request stays with the
 // scheduler then. A record that the worker has not taken yet is still
-// exported. An Export call that is in progress is not canceled; see
-// exportSlot. The worker flushes after either.
+// exported. An Export call that is in progress is not canceled; see the
+// exportSlot method. The worker flushes after either.
 func (s *exportScheduler) finish(ctx context.Context, slot *exportSlot) {
 	done := make(chan struct{})
 	s.mu.Lock()
