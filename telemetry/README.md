@@ -298,7 +298,9 @@ returns. One background goroutine per `TelemetryPlugin` exports the queued
 records:
 
 - Each invocation has one place in the queue. The plugin serves the
-  invocations in the order in which their records were queued.
+  invocations in the order in which their records were queued. One exception
+  exists. Before a `Flush` call, the plugin first exports the queued records
+  of the invocations that are ending.
 - A record is a complete snapshot of the execution. So a newer record of an
   invocation replaces an older one of the same invocation that is still
   queued. The older record is not exported. With `EmitOnChange`, a slow

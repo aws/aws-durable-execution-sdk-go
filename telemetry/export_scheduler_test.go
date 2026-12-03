@@ -467,3 +467,38 @@ func TestScheduler_ExportReceivesHookContext(t *testing.T) {
 		t.Errorf("Export context deadline = (%v, %v), want the deadline of the hook context %v", gotDeadline, ok, deadline)
 	}
 }
+
+// exportOnlyExporter implements Exporter and not Flusher.
+type exportOnlyExporter struct{ capturingExporter }
+
+func (e *exportOnlyExporter) Export(ctx context.Context, record Record) error {
+	return e.capturingExporter.Export(ctx, record)
+}
+
+// Flush hides the promoted method, so the type does not satisfy Flusher.
+func (e *exportOnlyExporter) Flush(struct{}) {}
+
+// TestScheduler_EndWithoutRecordOrFlusherStartsNoWorker ends a continuing
+// invocation in EmitOnComplete with an exporter that does not implement
+// Flusher. The end hook has nothing to wait for. So it must return without
+// starting the worker.
+func TestScheduler_EndWithoutRecordOrFlusherStartsNoWorker(t *testing.T) {
+	ctx := t.Context()
+	exp := &exportOnlyExporter{}
+	factory := New(Config{EmitMode: EmitOnComplete, Exporters: []Exporter{exp}})
+	if n := len(factory.scheduler.flushers); n != 0 {
+		t.Fatalf("got %d flushers, want 0", n)
+	}
+	arn := testArn("pending")
+	plugin := startTestPlugin(t, ctx, factory, durable.InvocationHookInfo{ExecutionArn: arn})
+	plugin.OnInvocationEnd(ctx, durable.InvocationEndHookInfo{ExecutionArn: arn, Status: durable.PluginInvocationPending})
+
+	factory.scheduler.mu.Lock()
+	defer factory.scheduler.mu.Unlock()
+	if factory.scheduler.running || len(factory.scheduler.flushWaiters) != 0 {
+		t.Errorf("worker running = %v with %d flush requests, want no worker and no request", factory.scheduler.running, len(factory.scheduler.flushWaiters))
+	}
+	if n := len(exp.records); n != 0 {
+		t.Errorf("got %d exports, want 0", n)
+	}
+}

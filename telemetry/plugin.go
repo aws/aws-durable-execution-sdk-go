@@ -398,9 +398,9 @@ func orderedOperationIDs(ops map[string]durable.OperationHookInfo) []string {
 // first.
 //
 // The hook then waits until the invocation's last record was handed to
-// every exporter and the exporters were flushed, or until ctx ends. It
-// waits for the flush also when it scheduled no record. See
-// exportScheduler.finish.
+// every exporter and the exporters that implement Flusher were flushed,
+// or until ctx ends. It waits for the flush also when it scheduled no
+// record. See exportScheduler.finish.
 func (p *telemetryInvocation) onInvocationEnd(ctx context.Context, info durable.InvocationEndHookInfo) {
 	p.finalize(ctx, info)
 	p.env.scheduler.finish(ctx, p.slot)

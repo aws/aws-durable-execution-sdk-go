@@ -14,19 +14,16 @@ import (
 // replaced.
 type exportSlot struct {
 	// pending is the latest record that the worker has not taken yet.
-	// It is nil when there is none.
+	// It is nil when there is none. The slot is in the scheduler's queue
+	// exactly while pending is non-nil. So the queue holds a slot at most
+	// once.
 	pending *Record
 
 	// ctx is the context of the hook that scheduled pending.
 	ctx context.Context
 
-	// queued is true while the slot is in the scheduler's queue. So the
-	// queue holds a slot at most once.
-	queued bool
-
-	// outstanding is true while the slot has a record that is queued or
-	// being exported.
-	outstanding bool
+	// exporting is true while the worker exports a record of the slot.
+	exporting bool
 
 	// waiters are the finish calls that wait for the slot's latest
 	// record. A slot with a waiter belongs to an invocation that is
@@ -79,19 +76,19 @@ func newExportScheduler(exporters []Exporter) *exportScheduler {
 func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	slot.pending = &record
-	slot.ctx = ctx
-	slot.outstanding = true
-	if !slot.queued {
-		slot.queued = true
+	if slot.pending == nil {
 		s.queue = append(s.queue, slot)
 	}
+	slot.pending = &record
+	slot.ctx = ctx
 	s.ensureWorkerLocked()
 }
 
 // finish waits until the latest record of slot was handed to every
-// exporter and a flush that started after that has returned. A slot with
-// no outstanding record waits for the flush only.
+// exporter and a flush that started after that has returned. A slot
+// whose records were all exported waits for the flush only. Such a slot
+// has nothing to wait for when no exporter implements Flusher, so finish
+// returns at once.
 //
 // finish also returns when ctx ends. The request stays with the
 // scheduler then. So the worker still exports the record and still
@@ -99,10 +96,14 @@ func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record
 func (s *exportScheduler) finish(ctx context.Context, slot *exportSlot) {
 	done := make(chan struct{})
 	s.mu.Lock()
-	if slot.outstanding {
+	switch {
+	case slot.pending != nil || slot.exporting:
 		slot.waiters = append(slot.waiters, done)
-	} else {
+	case len(s.flushers) > 0:
 		s.flushWaiters = append(s.flushWaiters, done)
+	default:
+		s.mu.Unlock()
+		return
 	}
 	s.ensureWorkerLocked()
 	s.mu.Unlock()
@@ -124,9 +125,13 @@ func (s *exportScheduler) ensureWorkerLocked() {
 }
 
 // run is the worker. Each turn exports the oldest queued record, if any,
-// and then serves the flush requests, if any. So a flush request waits
-// for at most one export that no finish call waits for, however many
-// records are queued.
+// and then serves the flush requests, if any.
+//
+// A finish call whose record is queued waits for the records queued
+// ahead of it, one per other invocation at most. After its record was
+// exported it is a flush request. A flush request waits for at most one
+// more export that no finish call waits for, however many records are
+// queued.
 func (s *exportScheduler) run() {
 	for {
 		s.mu.Lock()
@@ -216,26 +221,24 @@ func (s *exportScheduler) exportAwaited() {
 // that is never canceled.
 func (s *exportScheduler) exportSlot(slot *exportSlot) {
 	s.mu.Lock()
-	slot.queued = false
 	record, ctx := slot.pending, slot.ctx
 	slot.pending, slot.ctx = nil, nil
+	slot.exporting = true
 	s.mu.Unlock()
 
-	if record != nil {
-		if ctx.Err() != nil {
-			ctx = context.WithoutCancel(ctx)
-		}
-		s.exportRecord(ctx, *record)
+	if ctx.Err() != nil {
+		ctx = context.WithoutCancel(ctx)
 	}
+	s.exportRecord(ctx, *record)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	slot.exporting = false
 	if slot.pending != nil {
 		// A newer record arrived during the export. The finish calls
 		// wait for that one.
 		return
 	}
-	slot.outstanding = false
 	if len(slot.waiters) > 0 {
 		s.flushWaiters = append(s.flushWaiters, slot.waiters...)
 		slot.waiters = nil

@@ -11,8 +11,9 @@ Before, each invocation called the exporters on its own. So two invocations
 that ran at the same time could call `Export` or `Flush` of one exporter value
 at the same time.
 
-Now one `TelemetryPlugin` has one export queue and one background goroutine
-for all its invocations. The goroutine makes every `Export` and `Flush` call:
+Now one `TelemetryPlugin` has one export queue for all its invocations. At
+most one background goroutine works on the queue at a time. It exports one
+record at a time and makes every `Flush` call:
 
 - No `Export` call overlaps another `Export` call or a `Flush` call on the
   same exporter value. The several exporters of one plugin still receive one
