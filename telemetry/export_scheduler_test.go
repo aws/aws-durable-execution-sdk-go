@@ -180,12 +180,18 @@ func TestScheduler_ConcurrentInvocations_CallsDoNotOverlap(t *testing.T) {
 	const invocations = 8
 	var wg sync.WaitGroup
 	for i := range invocations {
+		arn := testArn(fmt.Sprintf("exec-%d", i))
+		info := durable.InvocationHookInfo{ExecutionArn: arn}
+		// createTestPlugin can call t.Fatalf. Fatalf must run on the
+		// test goroutine. So the plugin is created before the goroutine
+		// starts.
+		plugin := createTestPlugin(t, ctx, factory, info)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			arn := testArn(fmt.Sprintf("exec-%d", i))
-			info := durable.InvocationHookInfo{ExecutionArn: arn}
-			plugin := startTestPlugin(t, ctx, factory, info)
+			if plugin.OnInvocationStart != nil {
+				plugin.OnInvocationStart(ctx, info)
+			}
 			step := durable.OperationHookInfo{ID: "step", Type: "STEP", Status: durable.PluginOperationStarted}
 			for range 5 {
 				reportChange(ctx, plugin, step)
