@@ -18,6 +18,7 @@ func newTestInvocation(exp Exporter) *telemetryInvocation {
 		env:     New(Config{EmitMode: EmitOnChange, Exporters: []Exporter{exp}}),
 		record:  &Record{Status: StatusRunning, ExecutionArn: "test-execution"},
 		results: make(map[string]recordedResult),
+		slot:    &exportSlot{},
 	}
 }
 
@@ -38,7 +39,6 @@ func TestPlugin_LateHookDoesNotEmitAfterInvocationEnd(t *testing.T) {
 			}
 			late := opsByID(durable.OperationHookInfo{ID: "late-op", Type: "STEP", Status: durable.PluginOperationStarted})
 			p.onOperationChange(ctx, durable.OperationChangeHookInfo{UpdatedOperations: late, Operations: late})
-			p.onChangeWG.Wait()
 			records := exp.snapshot()
 			if len(records) != 1 {
 				t.Fatalf("late hook emitted after final: got %d records", len(records))
@@ -66,7 +66,6 @@ func TestPlugin_ConcurrentHooksAndInvocationEnd(t *testing.T) {
 		p.onInvocationEnd(ctx, durable.InvocationEndHookInfo{Status: durable.PluginInvocationSucceeded})
 		atEnd := len(exp.snapshot())
 		<-done
-		p.onChangeWG.Wait()
 		records := exp.snapshot()
 		if len(records) != atEnd {
 			t.Fatalf("records emitted after invocation end: %d -> %d", atEnd, len(records))

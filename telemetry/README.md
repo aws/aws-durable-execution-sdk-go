@@ -48,7 +48,7 @@ IAM permissions.
 
 `TelemetryPlugin` is a factory shared by the execution environment. Each
 `CreatePlugin` call creates a separate record, result cache, sampling decision,
-mutex, and on-change dispatch state. Hooks and log enrichment for one invocation
+mutex, and export queue slot. Hooks and log enrichment for one invocation
 use only that invocation's state. Concurrent hooks within an invocation remain
 synchronized.
 
@@ -79,7 +79,7 @@ Every field of an operation comes from its checkpoint:
   holds an error with no type, for example a message alone, the type is
   `Error`. A failed operation with no checkpointed error has no `Error`.
 
-Exporters and content transforms remain shared. `InputTransform`,
+Content transforms remain shared. `InputTransform`,
 `OutputTransform`, and each `OperationOverride.Result` may be called concurrently
 by different invocations. Callers must make these functions and their captured
 state safe for concurrent use. Within one invocation, content transforms remain
@@ -92,13 +92,9 @@ changes. Each new invocation replays checkpointed results, so it calls the
 `Result` transform again. Transforms run while the plugin holds its
 per-invocation lock. So a transform should return quickly and must not block.
 
-Each invocation waits for its own in-flight on-change dispatches before its final
-emission. It does not wait for another invocation's dispatches. Shared exporters
-can receive overlapping `Export` and `Flush` calls from different invocations.
-This change does not add a shared scheduler or establish a complete exporter
-concurrency contract. Invocation-local records alone do not make an exporter or
-its dependencies concurrency-safe. Exporter concurrency and scheduling remain
-separate follow-up work.
+Exporters are shared too. One `TelemetryPlugin` calls its exporters one at a
+time, for every invocation it serves. See
+[Export order and concurrency](#export-order-and-concurrency).
 
 ## Configuration
 
@@ -279,10 +275,52 @@ The LambdaLog, CloudWatch Logs, and DynamoDB exporters have no
 
 ## Exporters
 
-The plugin dispatches records to all configured exporters concurrently. Each
-exporter's errors are swallowed independently (never failing the execution or
-affecting other exporters). If no exporters are configured, a single
-`LambdaLogExporter` is used by default.
+The plugin sends each record to every configured exporter. An error or a panic
+of one exporter fails neither the execution nor the other exporters. If no
+exporters are configured, a single `LambdaLogExporter` is used by default.
+
+### Export order and concurrency
+
+The exporter values in `Config.Exporters` serve every invocation that the
+`TelemetryPlugin` serves. The plugin calls the `Export` and `Flush` methods of
+one exporter value one at a time. No `Export` call overlaps another `Export`
+call or a `Flush` call on the same value, also when invocations run at the same
+time. So an exporter needs no lock for the state that only these two methods
+use. Two rules limit this:
+
+- Different exporter values receive the same record at the same time. Exporters
+  that share state must synchronize it.
+- The rule holds for one `TelemetryPlugin`. Two plugins that are given the same
+  exporter value call it independently.
+
+A hook does not wait for `Export`. It builds the record, queues it, and
+returns. One background goroutine per `TelemetryPlugin` exports the queued
+records:
+
+- Each invocation has one place in the queue. The plugin serves the
+  invocations in the order in which their records were queued.
+- A record is a complete snapshot of the execution. So a newer record of an
+  invocation replaces an older one of the same invocation that is still
+  queued. The older record is not exported. With `EmitOnChange`, a slow
+  exporter therefore receives fewer running records. The record of the
+  invocation end is never replaced.
+- The plugin does not retry a failed `Export`.
+
+When a sampled-in invocation ends, the plugin calls `Flush` on every exporter
+that implements `Flusher`, after the last record of the invocation was handed
+to every exporter. It calls `Flush` also when the invocation end emits no
+record. Invocations that end at the same time can share one `Flush` call.
+
+The invocation end waits for that export and flush, until the invocation's
+`ctx` ends. Then it returns. A record that is still queued at that time is
+exported later, when the goroutine reaches it, and flushed.
+
+`Export` receives the `ctx` of the hook that queued the record. If that `ctx`
+has already ended when the export starts, `Export` receives a context with the
+same values that is never canceled. `Flush` receives no context. The plugin
+sets no deadline for either call. So an exporter that can block must apply a
+timeout of its own: while one call blocks, no other record of the plugin is
+exported.
 
 ### LambdaLog (default)
 
@@ -547,7 +585,7 @@ type Exporter interface {
 
 Optional interfaces an exporter may additionally implement:
 
-- `Flusher` - flush buffered data before the invocation returns.
+- `Flusher` - flush buffered data when an invocation ends, with a `Flush() error` method.
 - `SizeLimiter` - opt into size-based truncation with a `MaxRecordSizeBytes() int` method.
 - `RenderingSizeLimiter` - `SizeLimiter` plus a `Render(Record) ([]byte, error)` method for format-aware size checking.
 
@@ -560,10 +598,13 @@ func (e *MyExporter) Export(ctx context.Context, record telemetry.Record) error 
 }
 
 // Optional: implement Flusher
-func (e *MyExporter) Flush(ctx context.Context) error {
+func (e *MyExporter) Flush() error {
     return nil
 }
 ```
+
+The plugin calls `Export` and `Flush` of one exporter value one at a time. See
+[Export order and concurrency](#export-order-and-concurrency).
 
 ## Record Structure
 
@@ -583,7 +624,7 @@ Each emitted `Record` contains:
 | `StartTimestamp` | *time.Time | When the execution started. JSON key `startTime`. Falls back to the oldest operation start, then the invocation time, when the payload omits it. |
 | `EndTimestamp` | *time.Time | When the execution ended (terminal records only). JSON key `endTime`. |
 | `DurationMs` | *int64 | End minus start in milliseconds. |
-| `EmittedAt` | time.Time | When this record was emitted. Strictly increases across the records of one invocation. |
+| `EmittedAt` | time.Time | When the plugin built this record. Strictly increases across the records of one invocation. |
 | `Operations` | []OperationRecord | Operation snapshots (filtered by OperationDetail). |
 | `Error` | *ErrorRecord | Execution-level error (failed executions only). |
 | `Input` | json.RawMessage | Execution input as a JSON value (if ContentConfig allows). |

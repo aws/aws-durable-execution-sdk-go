@@ -11,8 +11,8 @@ import (
 	"github.com/aws/aws-durable-execution-sdk-go/durable"
 )
 
-// capturingExporter records every record it receives, guarded by a mutex
-// since dispatch calls Export concurrently.
+// capturingExporter records every record it receives. The mutex guards the
+// records because tests read them while a hook can still run.
 type capturingExporter struct {
 	mu       sync.Mutex
 	records  []Record
@@ -30,7 +30,7 @@ func (e *capturingExporter) Export(_ context.Context, record Record) error {
 	return nil
 }
 
-func (e *capturingExporter) Flush(_ context.Context) error {
+func (e *capturingExporter) Flush() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.flushed++
@@ -243,11 +243,11 @@ func TestPlugin_ExporterPanic_DoesNotAffectOtherExporters(t *testing.T) {
 
 func TestPlugin_DefaultConfig_UsesLambdaLogExporter(t *testing.T) {
 	ip := New(Config{})
-	if len(ip.exporters) != 1 {
-		t.Fatalf("expected 1 default exporter, got %d", len(ip.exporters))
+	if len(ip.scheduler.exporters) != 1 {
+		t.Fatalf("expected 1 default exporter, got %d", len(ip.scheduler.exporters))
 	}
-	if _, ok := ip.exporters[0].(*LambdaLogExporter); !ok {
-		t.Errorf("expected default exporter to be *LambdaLogExporter, got %T", ip.exporters[0])
+	if _, ok := ip.scheduler.exporters[0].(*LambdaLogExporter); !ok {
+		t.Errorf("expected default exporter to be *LambdaLogExporter, got %T", ip.scheduler.exporters[0])
 	}
 	if ip.emitMode != EmitOnComplete {
 		t.Errorf("expected default EmitMode=on-complete, got %v", ip.emitMode)
