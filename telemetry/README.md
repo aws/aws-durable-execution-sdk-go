@@ -313,13 +313,15 @@ that implements `Flusher`, after the last record of the invocation was handed
 to every exporter. It calls `Flush` also when the invocation end emits no
 record. Invocations that end at the same time can share one `Flush` call.
 
-The invocation end waits for that export and flush, until the invocation's
-`ctx` ends. Then it returns. A record that is still queued at that time is
-exported later, when the goroutine reaches it, and flushed.
+The invocation end waits for that export and flush. It returns when both are
+done. It also returns when the invocation's `ctx` ends first. A record that is
+still queued at that time is exported later, when the goroutine reaches it,
+and flushed.
 
 `Export` receives the `ctx` of the hook that queued the record. If that `ctx`
 has already ended when the export starts, `Export` receives a context with the
-same values that is never canceled. `Flush` receives no context. The plugin
+same values that is never canceled. A `ctx` that ends while `Export` is in
+progress is not replaced. `Flush` receives no context. The plugin
 sets no deadline for either call. So an exporter that can block must apply a
 timeout of its own: while one call blocks, no other record of the plugin is
 exported.

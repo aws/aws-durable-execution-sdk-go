@@ -91,8 +91,10 @@ func (s *exportScheduler) schedule(ctx context.Context, slot *exportSlot, record
 // returns at once.
 //
 // finish also returns when ctx ends. The request stays with the
-// scheduler then. So the worker still exports the record and still
-// flushes after it.
+// scheduler then. A record that the worker has not taken yet is still
+// exported, with a context that is never canceled; see exportSlot. A
+// record whose Export call is in progress keeps the context of its hook,
+// which has ended. The worker flushes after either.
 func (s *exportScheduler) finish(ctx context.Context, slot *exportSlot) {
 	done := make(chan struct{})
 	s.mu.Lock()

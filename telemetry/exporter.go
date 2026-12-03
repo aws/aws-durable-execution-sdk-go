@@ -20,7 +20,12 @@ import "context"
 // ctx is the context of the invocation that produced the record. An
 // invocation can end before the plugin reaches its record. Export is then
 // called later, with a context that has the same values and is never
-// canceled.
+// canceled. A context that ends while Export is in progress is not
+// replaced.
+//
+// The plugin sets no deadline for Export. While an Export call blocks, the
+// plugin exports no other record. An implementation that can block applies
+// its own time limit.
 type Exporter interface {
 	Export(ctx context.Context, record Record) error
 }
