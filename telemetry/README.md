@@ -295,9 +295,10 @@ use. Three rules limit this:
 - The rule holds for a value that `Config.Exporters` lists once. A value that
   is listed twice receives each record in two `Export` calls at the same time.
 
-A hook does not wait for `Export`. It builds the record, queues it, and
-returns. One background goroutine per `TelemetryPlugin` exports the queued
-records:
+The invocation start hook and the operation change hook do not wait for
+`Export`. Each builds the record, queues it, and returns. The invocation end
+hook waits, as described below. One background goroutine per
+`TelemetryPlugin` exports the queued records:
 
 - Each invocation has one place in the queue. The plugin serves the
   invocations in the order in which their records were queued. One exception
