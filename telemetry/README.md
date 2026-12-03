@@ -286,12 +286,14 @@ The exporter values in `Config.Exporters` serve every invocation that the
 one exporter value one at a time. No `Export` call overlaps another `Export`
 call or a `Flush` call on the same value, also when invocations run at the same
 time. So an exporter needs no lock for the state that only these two methods
-use. Two rules limit this:
+use. Three rules limit this:
 
 - Different exporter values receive the same record at the same time. Exporters
   that share state must synchronize it.
 - The rule holds for one `TelemetryPlugin`. Two plugins that are given the same
   exporter value call it independently.
+- The rule holds for a value that `Config.Exporters` lists once. A value that
+  is listed twice receives each record in two `Export` calls at the same time.
 
 A hook does not wait for `Export`. It builds the record, queues it, and
 returns. One background goroutine per `TelemetryPlugin` exports the queued

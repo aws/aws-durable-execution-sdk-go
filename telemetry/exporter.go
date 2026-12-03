@@ -15,7 +15,9 @@ import "context"
 // at a time: no Export call overlaps another Export call or a Flush call
 // of the same TelemetryPlugin. The plugin does not coordinate with other
 // TelemetryPlugin values. So an Exporter value that is passed to two New
-// calls can receive overlapping calls.
+// calls can receive overlapping calls. An Exporter value that
+// Config.Exporters lists twice receives each record in two Export calls at
+// the same time.
 //
 // ctx has the values of the context of the invocation that produced the
 // record. It is never canceled and has no deadline. So the end of the
