@@ -571,10 +571,6 @@ func runClaimedChild[O any](ec *execContext, id, name, subType string, summary f
 // finished and never run the rest of the body. So the caller records no
 // outcome and reports suspension, and a later invocation runs the body
 // again.
-//
-// An executing span holds the signal back, so a false result stays false
-// until the caller's span ends. The one exception is an invocation whose
-// context has ended, where the terminated checkpointer refuses the record.
 func endedBySuspension(ec *execContext) bool {
 	return ec.suspend.fired()
 }

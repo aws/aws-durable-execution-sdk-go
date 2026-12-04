@@ -135,9 +135,9 @@
 // the swallowed error execute and subsequent durable operations on the same
 // context refuse to proceed. The handler appears to run past the blocking
 // point while later operations fail. When the invocation suspends, a child
-// context, a [Map] item, or a [Parallel] branch whose body does this records
-// no outcome, whatever the body returns. A later invocation runs the body
-// again.
+// context, a [Map] item, or a [Parallel] branch whose body discards the
+// suspension error records no outcome, whatever the body returns. A later
+// invocation runs the body again.
 //
 // # Compatibility
 //
