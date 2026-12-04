@@ -416,6 +416,9 @@ func runWaitForCallbackBody(child *execContext, submitter func(StepContext, stri
 	if options.retryStrategy != nil {
 		stepOpts = append(stepOpts, WithRetry(options.retryStrategy))
 	}
+	if options.onPause != nil {
+		stepOpts = append(stepOpts, WithOnPause(options.onPause))
+	}
 	_, stepErr := Step[Void](child, "", func(sc StepContext) (Void, error) {
 		return Void{}, submitter(sc, callbackID)
 	}, stepOpts...)
@@ -697,6 +700,19 @@ func WithSubmitterRetry(s RetryStrategy) WaitForCallbackOption {
 	return waitForCallbackOptionFunc(func(o *callbackOptions) { o.retryStrategy = s })
 }
 
+// WithSubmitterOnPause sets a hook that runs after the submitter step of
+// [WaitForCallback] paused the durable execution. The submitter step
+// pauses when the retry decision of its [WithSubmitterRetry] strategy sets
+// [RetryDecision.Pause]. The hook behaves as the [WithOnPause] hook of a
+// step. The submitter step has no name, so [StepPauseInfo].StepName is
+// "", and StepID is the ID of the submitter step.
+//
+// EXPERIMENTAL: this function is experimental and may be changed or
+// removed in future releases.
+func WithSubmitterOnPause(fn func(ctx context.Context, info StepPauseInfo) error) WaitForCallbackOption {
+	return waitForCallbackOptionFunc(func(o *callbackOptions) { o.onPause = fn })
+}
+
 // WithCallbackSerdes overrides the serializer for the callback result. The
 // deserialize path converts the submitted payload into the typed result. In
 // [WaitForCallback] it applies at the WaitForCallback operation to the
@@ -741,6 +757,9 @@ type callbackOptions struct {
 	heartbeatTimeout time.Duration
 	retryStrategy    RetryStrategy
 	serdes           Serdes
+
+	// onPause is the [WithSubmitterOnPause] hook, or nil.
+	onPause func(context.Context, StepPauseInfo) error
 
 	// subType is the [WithCallbackSubType] value while the options are
 	// applied, and the resolved subtype once CreateCallback or

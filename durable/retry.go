@@ -54,6 +54,9 @@ type RetryDecision struct {
 	// and in [Retry], which does not run as a step. The submitter of
 	// [WaitForCallback] runs as a step, so it honors Pause.
 	//
+	// To run code after the pause, for example to send the execution ARN
+	// to a queue, set [WithOnPause] on the step.
+	//
 	// Steps already running in other branches, such as [Parallel] or
 	// [Map] items, finish their current attempt. The SDK sends no
 	// checkpoint after the pause request, so an attempt that finishes
