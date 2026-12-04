@@ -136,8 +136,8 @@
 // context refuse to proceed. The handler appears to run past the blocking
 // point while later operations fail. When the invocation suspends, a child
 // context, a [Map] item, or a [Parallel] branch whose body discards the
-// suspension error records no outcome, whatever the body returns. A later
-// invocation runs the body again.
+// suspension error records no outcome. A later invocation runs the body
+// again.
 //
 // # Compatibility
 //
