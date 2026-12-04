@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,41 +427,6 @@ func TestFileSystemSerdesOverflowUsesConfiguredLayout(t *testing.T) {
 	}
 }
 
-// The envelope holds the full file path, so a serdes configured with one
-// layout reads back a value written under the other.
-func TestFileSystemSerdesEnvelopeReadableAcrossLayouts(t *testing.T) {
-	dir := t.TempDir()
-	meta := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "3"}
-	uri := NewFileSystemSerdes(dir, FileSystemSerdesConfig{PathEncoding: FileSystemPathEncodingURI})
-	hashed := NewFileSystemSerdes(dir, FileSystemSerdesConfig{PathEncoding: FileSystemPathEncodingHash})
-
-	fromURI, err := uri.Marshal(context.Background(), meta, "written-by-uri")
-	if err != nil {
-		t.Fatalf("Marshal uri: %v", err)
-	}
-	fromHash, err := hashed.Marshal(context.Background(), meta, "written-by-hash")
-	if err != nil {
-		t.Fatalf("Marshal hash: %v", err)
-	}
-	if string(fromURI) == string(fromHash) {
-		t.Fatal("expected the two layouts to produce different envelopes")
-	}
-
-	var out string
-	if err := hashed.Unmarshal(context.Background(), meta, fromURI, &out); err != nil {
-		t.Fatalf("hash serdes reading uri envelope: %v", err)
-	}
-	if out != "written-by-uri" {
-		t.Errorf("out = %q, want %q", out, "written-by-uri")
-	}
-	if err := uri.Unmarshal(context.Background(), meta, fromHash, &out); err != nil {
-		t.Fatalf("uri serdes reading hash envelope: %v", err)
-	}
-	if out != "written-by-hash" {
-		t.Errorf("out = %q, want %q", out, "written-by-hash")
-	}
-}
-
 func TestFileSystemSerdesEmptyPayload(t *testing.T) {
 	dir := t.TempDir()
 	s := NewFileSystemSerdes(dir)
@@ -499,7 +465,8 @@ func TestFileSystemSerdesMissingFile(t *testing.T) {
 	s := NewFileSystemSerdes(dir)
 
 	// Craft an envelope pointing to a non-existent file.
-	env := fsEnvelope{File: filepath.Join(dir, "nonexistent.json")}
+	missing := filepath.Join(dir, "nonexistent.json")
+	env := fsEnvelope{File: filepath.Join(dir, "x", "..", "nonexistent.json")}
 	data, _ := json.Marshal(env)
 
 	var output any
@@ -507,8 +474,62 @@ func TestFileSystemSerdesMissingFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing file")
 	}
-	if !strings.Contains(err.Error(), "read file") {
-		t.Errorf("error = %v, want read file error", err)
+	if !strings.Contains(err.Error(), "read file") || !strings.Contains(err.Error(), missing) {
+		t.Errorf("error = %v, want read file error naming %s", err, missing)
+	}
+}
+
+// TestFileSystemSerdesUnmarshalRejectsForgedFile checks a forged envelope path is rejected with no operation context.
+func TestFileSystemSerdesUnmarshalRejectsForgedFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		fileMeta *SerdesContext // meta the file is written with; nil writes it outside basePath
+		edit     bool           // rewrite the file before reading
+		wantErr  string
+	}{
+		{"AnotherOperationsFile",
+			&SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-b"}, false,
+			"not a content-addressed file"},
+		{"EditedContentAddressedFile", &SerdesContext{}, true, "not a content-addressed file"},
+		{"OutsideBasePath", nil, false,
+			"outside the configured base path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := NewFileSystemSerdes(dir)
+
+			var file string
+			if tt.fileMeta != nil {
+				data, err := s.Marshal(context.Background(), *tt.fileMeta, map[string]string{"owner": "other"})
+				if err != nil {
+					t.Fatalf("Marshal error: %v", err)
+				}
+				var env fsEnvelope
+				if err := json.Unmarshal(data, &env); err != nil {
+					t.Fatalf("unmarshal envelope: %v", err)
+				}
+				file = env.File
+			} else {
+				file = filepath.Join(t.TempDir(), "secret.json")
+				if err := os.WriteFile(file, []byte(`{"owner":"other"}`), 0o644); err != nil {
+					t.Fatalf("write outside file: %v", err)
+				}
+			}
+
+			if tt.edit {
+				if err := os.WriteFile(file, []byte(`{"owner":"edited"}`), 0o644); err != nil {
+					t.Fatalf("edit file: %v", err)
+				}
+			}
+
+			forged, _ := json.Marshal(fsEnvelope{File: file})
+			var output map[string]string
+			err := s.Unmarshal(context.Background(), SerdesContext{}, forged, &output)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -677,4 +698,114 @@ func TestFileSystemSerdesOverwriteReplacesWholeFile(t *testing.T) {
 	if left := tempFilesUnder(t, dir); len(left) != 0 {
 		t.Errorf("temporary files left after overwrite: %v", left)
 	}
+}
+
+// TestFileSystemSerdesUnmarshalIgnoresEnvelopePath checks a forged envelope path reads the operation's own file.
+func TestFileSystemSerdesUnmarshalIgnoresEnvelopePath(t *testing.T) {
+	otherArn := "arn:aws:lambda:us-east-1:000:function:orders:$LATEST/durable-execution/order-99/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	ownMeta := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-a"}
+	otherExecution := SerdesContext{DurableExecutionArn: otherArn, OperationID: "op-a"}
+	otherOperation := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-b"}
+
+	for _, enc := range []FileSystemPathEncoding{FileSystemPathEncodingURI, FileSystemPathEncodingHash} {
+		for _, forgedTo := range []string{"OtherExecution", "OtherOperation", "OutsideBase"} {
+			t.Run(fmt.Sprintf("%s/%s", encName(enc), forgedTo), func(t *testing.T) {
+				dir := t.TempDir()
+				s := NewFileSystemSerdes(dir, FileSystemSerdesConfig{PathEncoding: enc})
+				ctx := context.Background()
+
+				own, err := s.Marshal(ctx, ownMeta, "own")
+				if err != nil {
+					t.Fatalf("Marshal own: %v", err)
+				}
+				var target string
+				switch forgedTo {
+				case "OtherExecution", "OtherOperation":
+					other := otherExecution
+					if forgedTo == "OtherOperation" {
+						other = otherOperation
+					}
+					data, err := s.Marshal(ctx, other, "secret")
+					if err != nil {
+						t.Fatalf("Marshal other: %v", err)
+					}
+					var env fsEnvelope
+					if err := json.Unmarshal(data, &env); err != nil {
+						t.Fatal(err)
+					}
+					target = env.File
+				default:
+					target = filepath.Join(t.TempDir(), "secret.json")
+					if err := os.WriteFile(target, []byte(`"secret"`), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				forged, _ := json.Marshal(fsEnvelope{File: target})
+				var out string
+				if err := s.Unmarshal(ctx, ownMeta, forged, &out); err != nil {
+					t.Fatalf("Unmarshal forged: %v", err)
+				}
+				if out != "own" {
+					t.Errorf("out = %q, want %q", out, "own")
+				}
+				if err := s.Unmarshal(ctx, ownMeta, own, &out); err != nil || out != "own" {
+					t.Errorf("own envelope: out = %q, err = %v", out, err)
+				}
+			})
+		}
+	}
+}
+
+// TestFileSystemSerdesUnmarshalForgedPathMissingOwnFile checks a forged path does not hide a missing own file.
+func TestFileSystemSerdesUnmarshalForgedPathMissingOwnFile(t *testing.T) {
+	dir := t.TempDir()
+	s := NewFileSystemSerdes(dir)
+	ctx := context.Background()
+	other := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-b"}
+	data, err := s.Marshal(ctx, other, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out string
+	err = s.Unmarshal(ctx, SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-a"}, data, &out)
+	if err == nil || !strings.Contains(err.Error(), "read file") {
+		t.Fatalf("error = %v, want a read file error", err)
+	}
+}
+
+// TestFileSystemSerdesSecondMarshalOverwrites checks the last Marshal for an operation wins for every envelope.
+func TestFileSystemSerdesSecondMarshalOverwrites(t *testing.T) {
+	meta := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-1"}
+	for _, enc := range []FileSystemPathEncoding{FileSystemPathEncodingURI, FileSystemPathEncodingHash} {
+		t.Run(encName(enc), func(t *testing.T) {
+			s := NewFileSystemSerdes(t.TempDir(), FileSystemSerdesConfig{PathEncoding: enc})
+			ctx := context.Background()
+			first, err := s.Marshal(ctx, meta, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := s.Marshal(ctx, meta, "second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, env := range map[string][]byte{"first": first, "second": second} {
+				var out string
+				if err := s.Unmarshal(ctx, meta, env, &out); err != nil {
+					t.Fatalf("Unmarshal %s: %v", name, err)
+				}
+				if out != "second" {
+					t.Errorf("%s envelope read %q, want %q", name, out, "second")
+				}
+			}
+		})
+	}
+}
+
+func encName(enc FileSystemPathEncoding) string {
+	if enc == FileSystemPathEncodingHash {
+		return "Hash"
+	}
+	return "URI"
 }
