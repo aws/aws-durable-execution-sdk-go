@@ -57,7 +57,7 @@ jobs:
     # workflow installs. At that commit the telemetry suite has four requirements,
     # telemetry-1 to telemetry-4, which match the handlers in conformance-telemetry/.
     # Advance the pin when this repository adds handlers for later requirements.
-    uses: aws/aws-durable-execution-conformance-tests/.github/workflows/telemetry-suite.yml@06960bf0106b07cecb9e6bda9571884e532a9fb5
+    uses: aws/aws-durable-execution-conformance-tests/.github/workflows/telemetry-suite.yml@db296f5bc6b8b7d5b05071b3a34f453897fdb96d
     with:
       language: go
       resource_prefix: go
