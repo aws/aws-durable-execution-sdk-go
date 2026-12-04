@@ -413,11 +413,6 @@ reasons:
 - `interrupted-no-retry` runs a step longer than the deployed function's
   timeout, so the step is `FAILED` in the cloud. The local runner has no
   function timeout.
-- `concurrent-operations`, `parallel-wait`, and
-  `map-custom-summary-generator-replay` run waits of different lengths in
-  concurrent branches. The local runner completes every pending timer at
-  once; in the cloud the shorter timer resumes the execution and the
-  longer waits are still `STARTED` when it completes.
 - `parallel-heterogeneous` invokes a companion function that the deployed
   stack does not provide, so the invoke branch is `FAILED` in the cloud.
 
