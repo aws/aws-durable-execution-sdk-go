@@ -19,6 +19,7 @@ Deployable example workflows demonstrating the AWS Lambda Durable Execution SDK 
 | [step-with-retry](step-with-retry/main.go) | Step, RetryStrategy | SUCCEEDED |
 | [steps-with-retry](steps-with-retry/main.go) | Step (multiple), RetryStrategy | SUCCEEDED |
 | [step-pause-every](step-pause-every/main.go) | Step, RetryConfig.PauseEvery, pause and resume (experimental) | SUCCEEDED (local only) |
+| [step-on-pause-sqs](step-on-pause-sqs/main.go) | Step, WithOnPause, send the paused execution ARN to Amazon SQS (experimental) | SUCCEEDED (local only) |
 | [attempt-fallback](attempt-fallback/main.go) | Step (sequential fallback) | SUCCEEDED |
 | [interrupted-no-retry](interrupted-no-retry/main.go) | Step, AtMostOnce semantics | SUCCEEDED |
 | [step-default-semantics](step-default-semantics/main.go) | Step, WithDefaultStepSemantics, AtLeastOnceAsync, AtLeastOnce, Wait | SUCCEEDED |
@@ -413,11 +414,6 @@ reasons:
 - `interrupted-no-retry` runs a step longer than the deployed function's
   timeout, so the step is `FAILED` in the cloud. The local runner has no
   function timeout.
-- `concurrent-operations`, `parallel-wait`, and
-  `map-custom-summary-generator-replay` run waits of different lengths in
-  concurrent branches. The local runner completes every pending timer at
-  once; in the cloud the shorter timer resumes the execution and the
-  longer waits are still `STARTED` when it completes.
 - `parallel-heterogeneous` invokes a companion function that the deployed
   stack does not provide, so the invoke branch is `FAILED` in the cloud.
 

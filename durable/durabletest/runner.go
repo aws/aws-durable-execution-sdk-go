@@ -210,7 +210,8 @@ func (r *LocalRunner[I, O]) Run(event I) (*TestResult, error) {
 //
 // A step whose retry decision sets [durable.RetryDecision.Pause] pauses
 // the execution. RunUntilComplete then returns the [Pending] result of
-// that invocation, and [LocalRunner.Paused] reports true. Call
+// that invocation, and [LocalRunner.Paused] reports true. The step's
+// [durable.WithOnPause] hook runs before RunUntilComplete returns. Call
 // [LocalRunner.ResumeExecution] and RunUntilComplete again to continue.
 func (r *LocalRunner[I, O]) RunUntilComplete(event I, opts ...RunnerOption) (*TestResult, error) {
 	if paused, _ := r.client.isPaused(); paused {

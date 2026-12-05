@@ -1517,6 +1517,10 @@ func runPreClaimedBatchItem[O any](
 	ec.suspend.enterExecuting()
 	defer ec.suspend.exitExecuting()
 
+	if endedBySuspension(ec) {
+		return BatchItem[O]{}, errSuspendExecution
+	}
+
 	if fnErr != nil {
 		if errors.Is(fnErr, errSuspendExecution) {
 			return BatchItem[O]{}, fnErr
@@ -1749,6 +1753,10 @@ func runNestedBatchItem[O any](
 	// executing span; see runPreClaimedBatchItem and awaitDrain.
 	ec.suspend.enterExecuting()
 	defer ec.suspend.exitExecuting()
+
+	if endedBySuspension(ec) {
+		return BatchItem[O]{}, errSuspendExecution
+	}
 
 	if fnErr != nil {
 		if errors.Is(fnErr, errSuspendExecution) {
@@ -2071,6 +2079,13 @@ func checkpointBatchSuccess[O any](
 	// for it to be recorded before it suspends. See awaitDrain.
 	ec.suspend.enterExecuting()
 	defer ec.suspend.exitExecuting()
+
+	// A flat item records no context operation, so the item paths cannot
+	// hold back what its body returned after the signal fired. This
+	// check keeps that result out of the batch's record.
+	if endedBySuspension(ec) {
+		return BatchResult[O]{}, errSuspendExecution
+	}
 
 	// Each failed item reports its error rebuilt from the stored form, so
 	// this run and every replay report equal item errors.

@@ -989,6 +989,123 @@ func TestSuspensionWinsOverSwallowedError(t *testing.T) {
 	}
 }
 
+func TestChildRecordsNoOutcomeAfterSuspension(t *testing.T) {
+	// A body discards the error of a Wait that suspends the invocation,
+	// then returns. The body is that of a child context, a Map item, or a
+	// Parallel branch. The value or error it returns is not an outcome,
+	// because the wait is not finished. A recorded outcome would make a
+	// later invocation replay the operation as finished without the rest
+	// of the body.
+	discardThenSucceed := func(c Context) (string, error) {
+		_ = Wait(c, "w", time.Hour)
+		return "body returned", nil
+	}
+	discardThenFail := func(c Context) (string, error) {
+		_ = Wait(c, "w", time.Hour)
+		return "", errors.New("body failed")
+	}
+	// The blocking child runs inside a Go branch, so the handler below can
+	// hold the invocation open while the branch unwinds.
+	inBlockingChild := func(body func(Context) (string, error)) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			return RunInChildContext(c, "block", body)
+		}
+	}
+
+	// Two items with the default concurrency run on the concurrent path.
+	// WithMaxConcurrency(1) selects the sequential path.
+	inMap := func(body func(Context) (string, error), opts ...BatchOption) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			_, err := Map(c, "map", []int{0, 1}, func(ic Context, _ int, _ int) (string, error) {
+				return body(ic)
+			}, opts...)
+			return "", err
+		}
+	}
+	inParallel := func(body func(Context) (string, error)) func(Context) (string, error) {
+		return func(c Context) (string, error) {
+			_, err := Parallel(c, "parallel", []Branch[string]{
+				{Name: "a", Func: body},
+				{Name: "b", Func: body},
+			})
+			return "", err
+		}
+	}
+
+	tests := []struct {
+		name       string
+		branchName string
+		branch     func(Context) (string, error)
+	}{
+		{"Go body returns a value", "block", discardThenSucceed},
+		{"Go body returns an error", "block", discardThenFail},
+		{"RunInChildContext body returns a value", "outer", inBlockingChild(discardThenSucceed)},
+		{"RunInChildContext body returns an error", "outer", inBlockingChild(discardThenFail)},
+		{"concurrent Map item returns a value", "outer", inMap(discardThenSucceed)},
+		{"concurrent Map item returns an error", "outer", inMap(discardThenFail)},
+		{"sequential Map item returns a value", "outer", inMap(discardThenSucceed, WithMaxConcurrency(1))},
+		{"sequential Map item returns an error", "outer", inMap(discardThenFail, WithMaxConcurrency(1))},
+		// A flat item records no context operation of its own. What its
+		// body returns must not reach the record of the Map.
+		{"flat concurrent Map item returns a value", "outer", inMap(discardThenSucceed, WithNesting(NestingFlat))},
+		{"flat sequential Map item returns a value", "outer", inMap(discardThenSucceed, WithNesting(NestingFlat), WithMaxConcurrency(1))},
+		{"Parallel branch returns a value", "outer", inParallel(discardThenSucceed)},
+		{"Parallel branch returns an error", "outer", inParallel(discardThenFail)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var outcomes []string
+			recorded := make(chan struct{})
+			var recordedOnce sync.Once
+			fake := &fakeLambdaFunc{
+				getState: emptyGetState,
+				checkpoint: func(_ context.Context, in CheckpointInput) (CheckpointOutput, error) {
+					for _, u := range in.Updates {
+						if u.Type != OperationTypeContext {
+							continue
+						}
+						if u.Action == OperationActionSucceed || u.Action == OperationActionFail {
+							mu.Lock()
+							outcomes = append(outcomes, aws.ToString(u.Name)+" "+string(u.Action))
+							mu.Unlock()
+							recordedOnce.Do(func() { close(recorded) })
+						}
+					}
+					return CheckpointOutput{CheckpointToken: "token-fake"}, nil
+				},
+			}
+
+			h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
+				res, err := Go(ctx, tc.branchName, tc.branch).Result(ctx)
+				if err != nil {
+					// Suspension settled the future. The checkpointer
+					// accepts updates until this handler returns, so
+					// give the branch time to send an outcome.
+					select {
+					case <-recorded:
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+				return res, err
+			}, withLambdaAPI(fake))
+
+			raw, err := h(context.Background(), stepPayload(`""`))
+			if err != nil {
+				t.Fatalf("invoke: %v", err)
+			}
+			if got := parseResponse(t, raw).Status; got != "PENDING" {
+				t.Errorf("status = %s, want PENDING", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(outcomes) != 0 {
+				t.Errorf("context outcomes sent = %v, want none", outcomes)
+			}
+		})
+	}
+}
+
 // --- ReplayChildren mode tests ---
 
 func TestRunInChildContextReplayChildrenTrigger(t *testing.T) {

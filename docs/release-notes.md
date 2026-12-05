@@ -45,6 +45,25 @@ record at a time and makes every `Flush` call:
 The section "Export order and concurrency" of the telemetry README states the
 rules.
 
+### Fixed: a child context, Map item, or Parallel branch records no outcome after the invocation suspends
+
+The body of a child context, a `Map` item, or a `Parallel` branch can
+discard the error of an operation that suspends the invocation, for example
+`_ = durable.Wait(ctx, "w", d)`, and then return. Before, the SDK could
+record what the body returned as an outcome: a success for a returned
+value, a failure for a returned error. A `Map` or `Parallel` could then
+record its own success as well. Whether it did depended on timing. A later
+invocation then replayed the operation as finished, so the rest of the body
+never ran and the operation it waited on stayed unfinished.
+
+Now the SDK records no outcome once the invocation is suspending. A later
+invocation runs the body again. This applies to `RunInChildContext`,
+`RunInChildContextAsync`, `Go`, `Map`, and `Parallel`, in both nesting
+modes.
+
+Returning the error of a suspending operation is still the correct use. See
+"Error Propagation" in the package documentation.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It
@@ -241,6 +260,34 @@ every invocation that replays it.
 
 The telemetry plugin builds its record from the checkpointed operations. So
 this change to the end hooks does not change the record contents.
+
+### Added: the `OnPause` hook of a step (experimental)
+
+The step pause API is experimental, and the hook is part of it.
+
+- `WithOnPause` sets a hook that runs after the step paused the durable
+  execution. The hook receives a `StepPauseInfo`: the execution ARN, the
+  step name and ID, the number of the failed attempt, and its error. So
+  the hook can, for example, send the ARN to an Amazon SQS queue whose
+  consumer later calls `ResumeDurableExecution`.
+- `WithSubmitterOnPause` sets the same hook on the submitter step of
+  `WaitForCallback`.
+- The hook runs only after the `PauseDurableExecution` call succeeded. It
+  does not run when the pause call fails, when the client does not
+  implement `ExecutionPauser`, or when the retry decision does not retry.
+- The step and the invocation wait for the hook, and its time counts
+  toward the function timeout. Then the invocation ends with PENDING.
+- An error or a panic of the hook is logged as a warning. The execution
+  stays paused, and the step and the execution do not fail.
+- The hook is not checkpointed and does not run on replay. It runs at most
+  once per pause, so its work can be lost when the invocation fails or
+  times out while it runs. The EventBridge "Durable Execution Status
+  Change" event with status PAUSED is a backup signal.
+- The execution role needs permission for every call the hook makes, for
+  example `sqs:SendMessage`.
+- `durabletest.LocalRunner` runs the hook.
+- The new `examples/step-on-pause-sqs` example sends the ARN of the paused
+  execution to an SQS queue.
 
 ### Added: pause the execution from a retry decision (experimental)
 
