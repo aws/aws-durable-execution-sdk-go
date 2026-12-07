@@ -242,7 +242,7 @@ func TestInvocationEndWaitIsBoundedByContext(t *testing.T) {
 }
 
 // TestInvocationEndWaitStopsBeforeDeadline asserts that the wait for a
-// running notification hook stops pluginEndReserve before the deadline of
+// running notification hook stops pluginDrainReserve before the deadline of
 // the invocation's context. OnInvocationEnd then starts with most of the
 // reserve left before the deadline.
 func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
@@ -258,7 +258,7 @@ func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
 	// The wait is expected to last waitFor: the deadline is that long
 	// after the reserve.
 	const waitFor = 400 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), pluginEndReserve+waitFor)
+	ctx, cancel := context.WithTimeout(context.Background(), pluginDrainReserve+waitFor)
 	defer cancel()
 
 	deadline, _ := ctx.Deadline()
@@ -304,8 +304,8 @@ func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
 	select {
 	case remaining := <-endRemaining:
 		// Half the reserve allows for scheduling delay on a loaded host.
-		if remaining < pluginEndReserve/2 {
-			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at least %v", remaining, pluginEndReserve/2)
+		if remaining < pluginDrainReserve/2 {
+			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at least %v", remaining, pluginDrainReserve/2)
 		}
 	case <-time.After(orphanExitTiming):
 		t.Fatal("OnInvocationEnd did not start")
@@ -317,6 +317,126 @@ func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
 		}
 	case <-time.After(orphanExitTiming):
 		t.Fatal("the invocation did not return")
+	}
+}
+
+// TestOperationChangeWaitStopsBeforeDeadline asserts that the wait for a
+// running OnOperationChange hook stops pluginDrainReserve before the
+// deadline of the invocation's context. OnInvocationEnd then starts with
+// most of the reserve left.
+func TestOperationChangeWaitStopsBeforeDeadline(t *testing.T) {
+	releaseHook := make(chan struct{})
+	hookReturned := make(chan struct{})
+	hookRunning := make(chan struct{})
+	var hookOnce sync.Once
+	defer func() {
+		close(releaseHook)
+		select {
+		case <-hookRunning:
+			<-hookReturned
+		default:
+		}
+	}()
+
+	const waitFor = 400 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), pluginDrainReserve+waitFor)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+
+	endRemaining := make(chan time.Duration, 1)
+	plugin := Plugin{
+		OnOperationChange: func(context.Context, OperationChangeHookInfo) {
+			hookOnce.Do(func() {
+				defer close(hookReturned)
+				close(hookRunning)
+				<-releaseHook
+			})
+		},
+		OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
+			endRemaining <- time.Until(deadline)
+		},
+	}
+
+	h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
+		return Step(ctx, "work", func(StepContext) (string, error) { return "done", nil })
+	}, withLambdaAPI(stepEchoClient{}), withTestPlugins(plugin))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h(ctx, stepPayload(`""`))
+		done <- err
+	}()
+
+	select {
+	case <-hookRunning:
+	case <-time.After(orphanExitTiming):
+		t.Fatal("OnOperationChange was not called")
+	}
+	select {
+	case remaining := <-endRemaining:
+		if remaining > pluginDrainReserve {
+			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at most %v: the invocation did not wait for OnOperationChange", remaining, pluginDrainReserve)
+		}
+		// Half the reserve allows for scheduling delay on a loaded host.
+		if remaining < pluginDrainReserve/2 {
+			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at least %v", remaining, pluginDrainReserve/2)
+		}
+	case <-time.After(orphanExitTiming):
+		t.Fatal("OnInvocationEnd did not start")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Invoke error: %v", err)
+		}
+	case <-time.After(orphanExitTiming):
+		t.Fatal("the invocation did not return")
+	}
+}
+
+// TestInvocationReturnsBeforeDeadlineWhenInvocationEndBlocks asserts that
+// the invocation stops waiting for OnInvocationEnd pluginEndReserve before
+// the deadline of its context, and returns its response.
+func TestInvocationReturnsBeforeDeadlineWhenInvocationEndBlocks(t *testing.T) {
+	fake := &fakeLambda{}
+	releaseHook := make(chan struct{})
+	hookReturned := make(chan struct{})
+	defer func() {
+		close(releaseHook)
+		<-hookReturned
+	}()
+
+	plugin := Plugin{
+		OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
+			defer close(hookReturned)
+			<-releaseHook
+		},
+	}
+	h := Wrap[string, string](func(Context, string) (string, error) {
+		return "handler-done", nil
+	}, withLambdaAPI(fake), withTestPlugins(plugin))
+
+	// The deadline is far enough away that a response at the deadline is
+	// distinguishable from one at the reserve.
+	const timeout = 10 * pluginEndReserve
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+
+	raw, err := h(ctx, stepPayload(`""`))
+	remaining := time.Until(deadline)
+	if err != nil {
+		t.Fatalf("Invoke error: %v", err)
+	}
+	if resp := parseResponse(t, raw); resp.Status != invocationSucceeded {
+		t.Fatalf("status = %q, want %q", resp.Status, invocationSucceeded)
+	}
+	if remaining > pluginEndReserve {
+		t.Errorf("time before the deadline at the response = %v, want at most %v: the invocation did not wait for OnInvocationEnd", remaining, pluginEndReserve)
+	}
+	// Half the reserve allows for scheduling delay on a loaded host.
+	if remaining < pluginEndReserve/2 {
+		t.Errorf("time before the deadline at the response = %v, want at least %v", remaining, pluginEndReserve/2)
 	}
 }
 
@@ -335,7 +455,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 				}
 			}
 			dispatchNotification(d, count(&before))
-			dispatchInvocationEnd(d, context.Background(), count(&ends))
+			dispatchInvocationEnd(d, context.Background(), context.Background(), count(&ends))
 			dispatchNotification(d, count(&after))
 			if before != plugins || ends != plugins || after != 0 {
 				t.Errorf("%d plugins: calls before, at, after end = %d, %d, %d; want %d, %d, 0",
@@ -363,7 +483,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Fatalf("before end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
-		dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
+		dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Errorf("after end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
@@ -397,7 +517,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		go func() {
 			defer close(endDone)
 			close(endStarted)
-			dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
+			dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
 		}()
 
 		for _, ch := range []chan struct{}{hookDone, endDone} {

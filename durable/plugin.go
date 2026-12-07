@@ -53,7 +53,9 @@ import (
 // is "dispatched from" a goroutine runs on that goroutine when one plugin
 // is registered and on a goroutine that the dispatch joins when several
 // are. Either way the dispatching goroutine waits, so a slow hook delays
-// execution for as long as it runs. A hook receives a copy of its info, so
+// execution for as long as it runs. OnInvocationEnd is the one exception:
+// it always runs on a goroutine started for its dispatch, and the wait for
+// it is bounded, as the Concurrency section states. A hook receives a copy of its info, so
 // it cannot alter the operation it observes. A notification hook that
 // panics is recovered and the panic discarded; the hook never affects
 // execution.
@@ -110,8 +112,10 @@ import (
 // goroutine, one report at a time. So one plugin's OnOperationChange calls
 // never overlap one another, and every one of them starts after
 // OnInvocationStart completes. Every one of them completes before
-// OnInvocationEnd is dispatched, except when the invocation's context ends
-// first. Then the reports not yet dispatched are dropped, and a call
+// OnInvocationEnd is dispatched, with one exception. The invocation stops
+// waiting for them 500 ms before the deadline of its context, so
+// OnInvocationEnd keeps time to run, and when the context ends. Then the
+// reports not yet dispatched are dropped, and a call
 // already in progress may still be running while OnInvocationEnd runs. So
 // a plugin that shares state between OnOperationChange and OnInvocationEnd
 // must synchronize it. An OnOperationChange call may run concurrently with
@@ -153,6 +157,14 @@ import (
 //
 // OnOperationChange follows its own rule, stated above. EnrichLogContext
 // is not a lifecycle hook and can run after OnInvocationEnd.
+//
+// The invocation waits for OnInvocationEnd to return, until 50 ms before
+// the deadline of its context or until the context ends. It then returns
+// its response. So an OnInvocationEnd call that takes longer is still
+// running when the invocation returns, and it may never complete. A
+// context without a deadline applies neither this bound nor the 500 ms
+// bound above: each wait then lasts until the hooks return or the context
+// ends.
 //
 // # Wrap hooks
 //
@@ -244,9 +256,10 @@ type Plugin struct {
 	// fires only after the result has been recorded, so a plugin never
 	// reports a success the execution has not committed. It fires on
 	// every invocation, whether the handler completed, suspended, or
-	// failed. It is dispatched from the goroutine that received the
-	// invocation: on that goroutine with one plugin registered, on a
-	// goroutine the dispatch joins with several.
+	// failed. It runs on a goroutine started for its dispatch. The
+	// goroutine that received the invocation waits for it until 50 ms
+	// before the deadline of the invocation's context, and then returns
+	// the response. So the hook must finish its work before that point.
 	OnInvocationEnd func(ctx context.Context, info InvocationEndHookInfo)
 
 	// OnOperationStart is called when a durable operation begins in this
@@ -375,7 +388,8 @@ type Plugin struct {
 	// dispatched. No order is defined between a call and the
 	// operation-level hooks, including the OnOperationEnd of an operation
 	// the call reports. The one exception to completing before
-	// OnInvocationEnd is an invocation whose context ends first. The
+	// OnInvocationEnd is an invocation that reaches 500 ms before the
+	// deadline of its context, or whose context ends, first. The
 	// reports not yet dispatched are then dropped, and a call already in
 	// progress may still be running while OnInvocationEnd runs. Before it
 	// dispatches OnInvocationEnd, the invocation waits for the checkpoint
@@ -997,11 +1011,28 @@ type pluginDispatcher struct {
 	idle chan struct{}
 }
 
-// pluginEndReserve is the time before the invocation's deadline at which
-// the OnInvocationEnd dispatch stops waiting for running notification
-// hooks. OnInvocationEnd then has this much time to run before the
+// pluginDrainReserve is the time before the invocation's deadline at which
+// the invocation stops waiting for the hooks that precede OnInvocationEnd:
+// the queued OnOperationChange reports and the notification hooks already
+// running. OnInvocationEnd then has this much time to run before the
 // deadline, however long an earlier hook takes.
-const pluginEndReserve = 500 * time.Millisecond
+const pluginDrainReserve = 500 * time.Millisecond
+
+// pluginEndReserve is the time before the invocation's deadline at which
+// the invocation stops waiting for OnInvocationEnd to return. The
+// invocation then has this much time to return its response.
+const pluginEndReserve = 50 * time.Millisecond
+
+// withReserve returns a context that ends reserve before the deadline of
+// ctx, or when ctx ends. When ctx has no deadline it returns ctx. The
+// caller runs the second result once it no longer needs the context.
+func withReserve(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline.Add(-reserve))
+}
 
 // begin registers one gated notification dispatch. It returns false when
 // the OnInvocationEnd dispatch has begun, and the caller then calls no
@@ -1032,11 +1063,9 @@ func (d *pluginDispatcher) finish() {
 // dispatches in progress to return. After it returns, no gated notification
 // hook starts.
 //
-// The wait stops at the earlier of two points: pluginEndReserve before
-// the deadline of ctx, and the end of ctx. A hook call cannot be
-// interrupted. So when the wait stops first, a hook may still be running
-// when end returns, and therefore while OnInvocationEnd runs. The Plugin
-// documentation states this exception.
+// ctx bounds the wait. A hook call cannot be interrupted. So when ctx ends
+// first, a hook may still be running when end returns, and therefore while
+// OnInvocationEnd runs. The Plugin documentation states this exception.
 //
 // A counter is used instead of a sync.RWMutex for this reason. A hook can
 // reach a second dispatch on its own goroutine, for example by starting an
@@ -1055,17 +1084,8 @@ func (d *pluginDispatcher) end(ctx context.Context) {
 	if idle == nil {
 		return
 	}
-	// A nil channel never delivers. So without a deadline, only idle and
-	// the end of ctx stop the wait.
-	var reserveReached <-chan time.Time
-	if deadline, ok := ctx.Deadline(); ok {
-		timer := time.NewTimer(time.Until(deadline) - pluginEndReserve)
-		defer timer.Stop()
-		reserveReached = timer.C
-	}
 	select {
 	case <-idle:
-	case <-reserveReached:
 	case <-ctx.Done():
 	}
 }
@@ -1192,16 +1212,33 @@ func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
 
 // dispatchInvocationEnd dispatches OnInvocationEnd through call. It first
 // ends the gated dispatches: it prevents later notification hooks from
-// starting and waits for the ones already running, within the bound that
-// end states. So OnInvocationEnd is the last hook the dispatcher starts.
+// starting and waits for the ones already running, until drainCtx ends. So
+// OnInvocationEnd is the last hook the dispatcher starts.
+//
+// The hooks run on a goroutine started here. The caller waits for them
+// until pluginEndReserve before the deadline of ctx, or until ctx ends. A
+// hook call cannot be interrupted. So when the wait stops first, the
+// function returns while OnInvocationEnd is still running, and the
+// invocation can still return its response.
 //
 // No-op when d is nil.
-func dispatchInvocationEnd(d *pluginDispatcher, ctx context.Context, call func(*Plugin)) {
+func dispatchInvocationEnd(d *pluginDispatcher, drainCtx, ctx context.Context, call func(*Plugin)) {
 	if d == nil {
 		return
 	}
-	d.end(ctx)
-	callPlugins(d, call)
+	d.end(drainCtx)
+
+	endCtx, cancel := withReserve(ctx, pluginEndReserve)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		callPlugins(d, call)
+	}()
+	select {
+	case <-done:
+	case <-endCtx.Done():
+	}
 }
 
 // callPlugins calls call for every plugin of d and returns once all calls

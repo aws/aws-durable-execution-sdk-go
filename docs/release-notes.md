@@ -23,8 +23,23 @@ Now the SDK starts no hook after the `OnInvocationEnd` dispatch begins:
   contains user code. Its code after the call to `fn` can still run during
   or after `OnInvocationEnd`.
 
+Two waits at the end of an invocation also change:
+
+- The wait for the queued `OnOperationChange` reports stops 500 ms before
+  the deadline of the invocation's context. Before, it stopped only when
+  the context ended. The reports not yet dispatched are dropped, as before.
+  So a slow `OnOperationChange` hook no longer takes the time of
+  `OnInvocationEnd`.
+- `OnInvocationEnd` now runs on a goroutine started for its dispatch. The
+  invocation waits for it until 50 ms before the deadline, and then returns
+  its response. Before, the invocation waited until the hook returned. An
+  `OnInvocationEnd` call that takes longer is still running when the
+  invocation returns, and it may never complete.
+
+A context without a deadline applies neither bound.
+
 The invocation still does not wait for the branch itself. `OnOperationChange`
-keeps its own rule, and `EnrichLogContext` can still run after
+is otherwise unchanged, and `EnrichLogContext` can still run after
 `OnInvocationEnd`. See the Concurrency section of the `Plugin`
 documentation.
 
@@ -168,7 +183,8 @@ is reported during that invocation.
   order the responses arrived. The calls for separate responses are never
   merged.
 - Every call completes before `OnInvocationEnd` is dispatched, except when
-  the invocation's context ends first. Then the reports not yet dispatched
+  the invocation reaches 500 ms before the deadline of its context, or its
+  context ends, first. Then the reports not yet dispatched
   are dropped, and a call already in progress may still be running while
   `OnInvocationEnd` runs. No order is defined between a call and the
   operation-level hooks.
