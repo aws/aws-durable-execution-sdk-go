@@ -716,16 +716,16 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	// reaches this function, so the state changes only through a call that
 	// is still in flight; see the wait above.
 	//
-	// dispatchInvocationEnd then waits for the notification hooks that an
-	// unawaited branch is still running, and prevents later hooks from
-	// starting.
+	// dispatchInvocationEnd then prevents later hooks from starting. It
+	// waits for the notification hooks that an unawaited branch is still
+	// running, until pluginEndReserve before the deadline of ctx.
 	invocationEnd := func(info InvocationEndHookInfo) {
 		changes.close(ctx)
 		if pd.hasInvocationEndHook() {
 			ops, seq := state.snapshot()
 			info.Operations = operationsSnapshotInfo(in.DurableExecutionArn, state, depthBound, ops, seq)
 		}
-		dispatchInvocationEnd(pd, func(p *Plugin) {
+		dispatchInvocationEnd(pd, ctx, func(p *Plugin) {
 			if p.OnInvocationEnd != nil {
 				p.OnInvocationEnd(ctx, info)
 			}

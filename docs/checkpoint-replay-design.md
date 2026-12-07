@@ -324,7 +324,8 @@ A branch can also reach an operation after `OnInvocationEnd` is
 dispatched. The plugin dispatcher calls no hook for it, so
 `OnInvocationEnd` is the last hook that starts. The dispatch first waits
 for the notification hooks that branches are already running. That wait
-covers hook calls only, and it joins no branch. The operation's body runs
+covers hook calls only and joins no branch. It stops 500 ms before the
+context's deadline, or when the context ends. The operation's body runs
 without its wrap hook.
 
 The checkpointer is terminated on every exit from the handler, not only

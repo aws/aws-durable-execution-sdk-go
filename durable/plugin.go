@@ -135,8 +135,13 @@ import (
 //
 //   - A notification hook (an On* field other than OnOperationChange) that
 //     is already running when the invocation ends is waited for. The
-//     OnInvocationEnd dispatch begins after it returns. The wait has no time
-//     bound, so a hook that blocks delays the invocation's response.
+//     OnInvocationEnd dispatch begins after it returns. The wait stops
+//     500 ms before the deadline of the invocation's context, so
+//     OnInvocationEnd keeps time to run. It also stops when the context
+//     ends. When the wait stops first, that hook may still be running
+//     while OnInvocationEnd runs. So a plugin that shares
+//     state between a notification hook and OnInvocationEnd must
+//     synchronize it.
 //   - A notification hook or a wrap hook that would start after the
 //     OnInvocationEnd dispatch has begun is not called. The body that the
 //     wrap hook would have received runs without it.
@@ -992,6 +997,12 @@ type pluginDispatcher struct {
 	idle chan struct{}
 }
 
+// pluginEndReserve is the time before the invocation's deadline at which
+// the OnInvocationEnd dispatch stops waiting for running notification
+// hooks. OnInvocationEnd then has this much time to run before the
+// deadline, however long an earlier hook takes.
+const pluginEndReserve = 500 * time.Millisecond
+
 // begin registers one gated notification dispatch. It returns false when
 // the OnInvocationEnd dispatch has begun, and the caller then calls no
 // hook. When it returns true, the caller calls finish after its hooks
@@ -1019,16 +1030,20 @@ func (d *pluginDispatcher) finish() {
 
 // end marks the invocation as ended and waits for the gated notification
 // dispatches in progress to return. After it returns, no gated notification
-// hook is running and none starts.
+// hook starts.
 //
-// The wait has no time bound, because a hook call cannot be interrupted.
+// The wait stops at the earlier of two points: pluginEndReserve before
+// the deadline of ctx, and the end of ctx. A hook call cannot be
+// interrupted. So when the wait stops first, a hook may still be running
+// when end returns, and therefore while OnInvocationEnd runs. The Plugin
+// documentation states this exception.
 //
 // A counter is used instead of a sync.RWMutex for this reason. A hook can
 // reach a second dispatch on its own goroutine, for example by starting an
 // operation on the context it received. With a read-write mutex that second
 // read lock would wait behind end, and end would wait for the hook, so
 // neither would return. Here the second begin returns false at once.
-func (d *pluginDispatcher) end() {
+func (d *pluginDispatcher) end(ctx context.Context) {
 	d.mu.Lock()
 	d.ended = true
 	var idle chan struct{}
@@ -1037,8 +1052,21 @@ func (d *pluginDispatcher) end() {
 		d.idle = idle
 	}
 	d.mu.Unlock()
-	if idle != nil {
-		<-idle
+	if idle == nil {
+		return
+	}
+	// A nil channel never delivers. So without a deadline, only idle and
+	// the end of ctx stop the wait.
+	var reserveReached <-chan time.Time
+	if deadline, ok := ctx.Deadline(); ok {
+		timer := time.NewTimer(time.Until(deadline) - pluginEndReserve)
+		defer timer.Stop()
+		reserveReached = timer.C
+	}
+	select {
+	case <-idle:
+	case <-reserveReached:
+	case <-ctx.Done():
 	}
 }
 
@@ -1163,16 +1191,16 @@ func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
 }
 
 // dispatchInvocationEnd dispatches OnInvocationEnd through call. It first
-// ends the gated dispatches: it waits for the notification hooks already
-// running and prevents later ones from starting. So OnInvocationEnd is the
-// last hook the dispatcher starts.
+// ends the gated dispatches: it prevents later notification hooks from
+// starting and waits for the ones already running, within the bound that
+// end states. So OnInvocationEnd is the last hook the dispatcher starts.
 //
 // No-op when d is nil.
-func dispatchInvocationEnd(d *pluginDispatcher, call func(*Plugin)) {
+func dispatchInvocationEnd(d *pluginDispatcher, ctx context.Context, call func(*Plugin)) {
 	if d == nil {
 		return
 	}
-	d.end()
+	d.end(ctx)
 	callPlugins(d, call)
 }
 

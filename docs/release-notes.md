@@ -13,7 +13,10 @@ in `OnInvocationEnd` received those calls too late to report them.
 Now the SDK starts no hook after the `OnInvocationEnd` dispatch begins:
 
 - A notification hook that is already running is waited for.
-  `OnInvocationEnd` starts after it returns. The wait has no time bound.
+  `OnInvocationEnd` starts after it returns. The wait stops 500 ms before
+  the deadline of the invocation's context, so `OnInvocationEnd` keeps
+  time to run. It also stops when the context ends. When the wait stops
+  first, that hook may still be running while `OnInvocationEnd` runs.
 - A notification hook or a wrap hook that would start later is not called.
   The body that the wrap hook would have received runs without it.
 - A wrap hook that is already running is not waited for, because it

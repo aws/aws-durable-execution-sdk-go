@@ -172,6 +172,154 @@ func TestInvocationEndWaitsForRunningNotificationHook(t *testing.T) {
 	}
 }
 
+// TestInvocationEndWaitIsBoundedByContext asserts that the wait for a
+// running notification hook stops when the invocation's context ends.
+// OnInvocationEnd then starts while the hook is still running, and the
+// invocation returns.
+func TestInvocationEndWaitIsBoundedByContext(t *testing.T) {
+	fake := &fakeLambda{}
+	hookRunning := make(chan struct{})
+	releaseHook := make(chan struct{})
+	hookReturned := make(chan struct{})
+	defer func() {
+		close(releaseHook)
+		<-hookReturned
+	}()
+	invocationEnded := make(chan struct{})
+
+	plugin := Plugin{
+		OnOperationStart: func(_ context.Context, info OperationHookInfo) {
+			if info.Name != "slow" {
+				return
+			}
+			defer close(hookReturned)
+			close(hookRunning)
+			<-releaseHook
+		},
+		OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
+			close(invocationEnded)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
+		_ = Go(ctx, "orphan", func(c Context) (string, error) {
+			return RunInChildContext(c, "slow", func(Context) (string, error) {
+				return "slow", nil
+			}, WithChildVirtual())
+		})
+		<-hookRunning
+		return "handler-done", nil
+	}, withLambdaAPI(fake), withTestPlugins(plugin))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h(ctx, stepPayload(`""`))
+		done <- err
+	}()
+
+	select {
+	case <-invocationEnded:
+		t.Fatal("OnInvocationEnd started before the context ended")
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+
+	select {
+	case <-invocationEnded:
+	case <-time.After(orphanExitTiming):
+		t.Fatal("OnInvocationEnd did not start after the context ended")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Invoke error: %v", err)
+		}
+	case <-time.After(orphanExitTiming):
+		t.Fatal("the invocation did not return after the context ended")
+	}
+}
+
+// TestInvocationEndWaitStopsBeforeDeadline asserts that the wait for a
+// running notification hook stops pluginEndReserve before the deadline of
+// the invocation's context. OnInvocationEnd then starts with most of the
+// reserve left before the deadline.
+func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
+	fake := &fakeLambda{}
+	hookRunning := make(chan struct{})
+	releaseHook := make(chan struct{})
+	hookReturned := make(chan struct{})
+	defer func() {
+		close(releaseHook)
+		<-hookReturned
+	}()
+
+	// The wait is expected to last waitFor: the deadline is that long
+	// after the reserve.
+	const waitFor = 400 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), pluginEndReserve+waitFor)
+	defer cancel()
+
+	deadline, _ := ctx.Deadline()
+
+	// endRemaining receives the time left before the deadline as
+	// OnInvocationEnd starts.
+	endRemaining := make(chan time.Duration, 1)
+	plugin := Plugin{
+		OnOperationStart: func(_ context.Context, info OperationHookInfo) {
+			if info.Name != "slow" {
+				return
+			}
+			defer close(hookReturned)
+			close(hookRunning)
+			<-releaseHook
+		},
+		OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
+			endRemaining <- time.Until(deadline)
+		},
+	}
+
+	h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
+		_ = Go(ctx, "orphan", func(c Context) (string, error) {
+			return RunInChildContext(c, "slow", func(Context) (string, error) {
+				return "slow", nil
+			}, WithChildVirtual())
+		})
+		<-hookRunning
+		return "handler-done", nil
+	}, withLambdaAPI(fake), withTestPlugins(plugin))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h(ctx, stepPayload(`""`))
+		done <- err
+	}()
+
+	select {
+	case <-endRemaining:
+		t.Fatal("OnInvocationEnd started without waiting for the running hook")
+	case <-time.After(waitFor / 4):
+	}
+	select {
+	case remaining := <-endRemaining:
+		// Half the reserve allows for scheduling delay on a loaded host.
+		if remaining < pluginEndReserve/2 {
+			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at least %v", remaining, pluginEndReserve/2)
+		}
+	case <-time.After(orphanExitTiming):
+		t.Fatal("OnInvocationEnd did not start")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Invoke error: %v", err)
+		}
+	case <-time.After(orphanExitTiming):
+		t.Fatal("the invocation did not return")
+	}
+}
+
 // TestDispatcherAfterInvocationEnd covers the dispatcher's gate directly.
 func TestDispatcherAfterInvocationEnd(t *testing.T) {
 	t.Run("notification is not called", func(t *testing.T) {
@@ -187,7 +335,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 				}
 			}
 			dispatchNotification(d, count(&before))
-			dispatchInvocationEnd(d, count(&ends))
+			dispatchInvocationEnd(d, context.Background(), count(&ends))
 			dispatchNotification(d, count(&after))
 			if before != plugins || ends != plugins || after != 0 {
 				t.Errorf("%d plugins: calls before, at, after end = %d, %d, %d; want %d, %d, 0",
@@ -215,7 +363,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Fatalf("before end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
-		dispatchInvocationEnd(d, func(*Plugin) {})
+		dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Errorf("after end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
@@ -249,7 +397,7 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		go func() {
 			defer close(endDone)
 			close(endStarted)
-			dispatchInvocationEnd(d, func(*Plugin) {})
+			dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
 		}()
 
 		for _, ch := range []chan struct{}{hookDone, endDone} {
