@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -70,6 +71,19 @@ func TestElasticExporter_BasicAuth(t *testing.T) {
 	}
 }
 
+func TestElasticExporter_PasswordOnly_SendsBasicAuth(t *testing.T) {
+	srv, c := newElasticServer(t, http.StatusOK, "")
+	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, Password: "secret"}
+
+	if err := exp.Export(context.Background(), Record{}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(":secret"))
+	if got := c.req.Header.Get("Authorization"); got != want {
+		t.Errorf("Authorization = %q, want %q", got, want)
+	}
+}
+
 func TestElasticExporter_APIKeyTakesPrecedenceOverBasic(t *testing.T) {
 	srv, c := newElasticServer(t, http.StatusCreated, "")
 	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, APIKey: "k", Username: "u", Password: "p"}
@@ -115,7 +129,7 @@ func TestElasticExporter_RedirectStatus_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestElasticExporter_ErrorBodyTruncatedTo500Chars(t *testing.T) {
+func TestElasticExporter_ErrorBodyTruncatedTo500Bytes(t *testing.T) {
 	srv, _ := newElasticServer(t, http.StatusBadRequest, strings.Repeat("Q", 2000))
 	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, APIKey: "k"}
 
@@ -124,7 +138,7 @@ func TestElasticExporter_ErrorBodyTruncatedTo500Chars(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	if n := strings.Count(err.Error(), "Q"); n != 500 {
-		t.Errorf("expected 500 body chars in error, got %d", n)
+		t.Errorf("expected 500 body bytes in error, got %d", n)
 	}
 }
 

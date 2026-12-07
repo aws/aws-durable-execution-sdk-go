@@ -193,6 +193,19 @@ func TestExporters_KeepHTMLCharactersLiteral(t *testing.T) {
 		}
 		assertHTMLLiteral(t, body, 5)
 	})
+	t.Run("Elastic", func(t *testing.T) {
+		var body []byte
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+		}))
+		defer srv.Close()
+		exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, APIKey: "k"}
+		if err := exp.Export(ctx, rec); err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+		assertHTMLLiteral(t, body, 5)
+	})
 	t.Run("SQS", func(t *testing.T) {
 		fake := &fakeSQSAPI{}
 		if err := (&SQSExporter{API: fake, QueueURL: "https://sqs.example.com/q"}).Export(ctx, rec); err != nil {

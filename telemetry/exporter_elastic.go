@@ -26,8 +26,7 @@ const elasticErrorBodyLimit = 500
 // OpenSearchExporter in this SDK. Elastic assigns the document ID, so each
 // export appends a new document; it does not overwrite an earlier export
 // for the same execution. Downstream queries can aggregate by
-// executionArn. (The JS, Python, Java and Rust SDKs upsert by execution
-// ARN instead.)
+// executionArn.
 //
 // The exporter does not create indexes, templates or lifecycle policies,
 // and does not retry or batch.
