@@ -527,6 +527,16 @@ overwrite an earlier export for the same execution; aggregate by `executionArn`
 when querying. The exporter does not create indexes, templates or lifecycle
 policies, and does not retry or batch.
 
+Elasticsearch dynamically maps `executionArn` as `text` with a `keyword`
+subfield. Use `executionArn.keyword` for exact-match queries and aggregations.
+For a stable mapping, create an index template that maps `executionArn` as
+`keyword` before the first export.
+
+This exporter appends records without a top-level `@timestamp`, which
+Elasticsearch data streams require. Use a regular index. A data stream works
+only with an ingest pipeline that sets `@timestamp` from `emittedAt`; that
+pipeline setup is not covered by this exporter.
+
 Size limit: 10 MB (configurable via `MaxSizeBytes`).
 
 ### Redshift
