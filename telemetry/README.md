@@ -502,6 +502,33 @@ Supports Basic auth (Username/Password) or Bearer token authentication.
 
 Size limit: 10 MB (configurable via `MaxSizeBytes`).
 
+### Elastic
+
+Indexes records as documents in Elastic Cloud Hosted, Elastic Cloud
+Serverless, or self-managed Elasticsearch via HTTP POST to the Index API.
+It does not use AWS SigV4.
+
+```go
+exporter := &telemetry.ElasticExporter{
+    Endpoint:  "https://my-deployment.es.us-west-2.aws.elastic-cloud.com",
+    IndexName: "durable-execution-telemetry", // default
+    APIKey:    "<encoded value from POST /_security/api_key>",
+}
+```
+
+`APIKey` is Elastic's base64-encoded `id:api_key` value (the `encoded` field)
+and is sent as `Authorization: ApiKey <value>`. For self-managed clusters, set
+`Username` and `Password` for HTTP Basic auth instead. `APIKey` takes
+precedence when both are set. `Export` returns an error if neither is set.
+
+Like the OpenSearch exporter, it POSTs to `{endpoint}/{index}/_doc`, so Elastic
+assigns the document ID and each export appends a new document. It does not
+overwrite an earlier export for the same execution; aggregate by `executionArn`
+when querying. The exporter does not create indexes, templates or lifecycle
+policies, and does not retry or batch.
+
+Size limit: 10 MB (configurable via `MaxSizeBytes`).
+
 ### Redshift
 
 Writes records to Amazon Redshift via the Redshift Data API (HTTP-based, no VPC
@@ -655,6 +682,7 @@ cases where a drop does not make the record smaller:
 | RDS/Aurora | 1 MB |
 | S3 | 5 MB |
 | OpenSearch | 10 MB |
+| Elastic | 10 MB |
 
 All limits are configurable via the exporter's `MaxSizeBytes` field.
 
