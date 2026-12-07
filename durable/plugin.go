@@ -1007,14 +1007,14 @@ func WithPluginChildOperationsDepth(depth int) HandlerOption {
 // The dispatcher also makes OnInvocationEnd the last hook it starts. A
 // branch that the handler did not await can reach an operation after the
 // invocation has ended. So every gated dispatch asks the dispatcher first,
-// and the dispatcher refuses once the OnInvocationEnd dispatch has begun.
-// See begin, end, and hasEnded.
+// and the dispatcher refuses once end has run. The handler runs end before
+// it dispatches OnInvocationEnd. See begin, end, and hasEnded.
 type pluginDispatcher struct {
 	plugins []Plugin
 
 	// mu guards the fields below.
 	mu sync.Mutex
-	// ended is set when the OnInvocationEnd dispatch begins. No gated
+	// ended is set by end, before the OnInvocationEnd dispatch. No gated
 	// notification hook and no wrap hook starts after that.
 	ended bool
 	// running counts the gated notification dispatches in progress.
@@ -1048,10 +1048,9 @@ func withReserve(ctx context.Context, reserve time.Duration) (context.Context, c
 	return context.WithDeadline(ctx, deadline.Add(-reserve))
 }
 
-// begin registers one gated notification dispatch. It returns false when
-// the OnInvocationEnd dispatch has begun, and the caller then calls no
-// hook. When it returns true, the caller calls finish after its hooks
-// return.
+// begin registers one gated notification dispatch. It returns false once
+// end has run, and the caller then calls no hook. When it returns true,
+// the caller calls finish after its hooks return.
 func (d *pluginDispatcher) begin() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1086,7 +1085,12 @@ func (d *pluginDispatcher) finish() {
 // operation on the context it received. With a read-write mutex that second
 // read lock would wait behind end, and end would wait for the hook, so
 // neither would return. Here the second begin returns false at once.
+//
+// No-op when d is nil.
 func (d *pluginDispatcher) end(ctx context.Context) {
+	if d == nil {
+		return
+	}
 	d.mu.Lock()
 	d.ended = true
 	var idle chan struct{}
@@ -1104,7 +1108,7 @@ func (d *pluginDispatcher) end(ctx context.Context) {
 	}
 }
 
-// hasEnded reports whether the OnInvocationEnd dispatch has begun.
+// hasEnded reports whether end has run.
 func (d *pluginDispatcher) hasEnded() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1224,10 +1228,9 @@ func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
 	callPlugins(d, call)
 }
 
-// dispatchInvocationEnd dispatches OnInvocationEnd through call. It first
-// ends the gated dispatches: it prevents later notification hooks from
-// starting and waits for the ones already running, until drainCtx ends. So
-// OnInvocationEnd is the last hook the dispatcher starts.
+// dispatchInvocationEnd dispatches OnInvocationEnd through call. The caller
+// runs pluginDispatcher.end first, so OnInvocationEnd is the last hook the
+// dispatcher starts.
 //
 // The hooks run on a goroutine started here. The caller waits for them
 // until pluginEndReserve before the deadline of ctx, or until ctx ends. A
@@ -1236,12 +1239,10 @@ func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
 // invocation can still return its response.
 //
 // No-op when d is nil.
-func dispatchInvocationEnd(d *pluginDispatcher, drainCtx, ctx context.Context, call func(*Plugin)) {
+func dispatchInvocationEnd(d *pluginDispatcher, ctx context.Context, call func(*Plugin)) {
 	if d == nil {
 		return
 	}
-	d.end(drainCtx)
-
 	endCtx, cancel := withReserve(ctx, pluginEndReserve)
 	defer cancel()
 	done := make(chan struct{})
@@ -1571,10 +1572,10 @@ type wrapHook = func(context.Context, wrapBody) (any, error)
 // panicking wrapper is skipped without running fn a second time; see
 // invokeWrapSafely. Returns fn(ctx) unchanged when d is nil.
 //
-// Once the OnInvocationEnd dispatch has begun, wrapChain calls no wrap hook
+// Once the dispatcher has ended, wrapChain calls no wrap hook
 // and returns fn(ctx), so OnInvocationEnd stays the last hook that starts.
 // A link reads the gate and then calls its hook without a lock, so a hook
-// whose link read the gate just before the dispatch began can start during
+// whose link read the gate just before the dispatcher ended can start during
 // OnInvocationEnd. It counts as a wrap hook that is already running.
 // Each link of the chain reads the gate again before it calls its hook. An
 // outer hook can still be running when the invocation ends, and it calls

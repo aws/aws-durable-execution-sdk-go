@@ -54,9 +54,6 @@ type operationChangeQueue struct {
 	idle chan struct{}
 	// closed is set by close. A closed queue accepts no report.
 	closed bool
-	// abandoned is set by close when its context ended before the queue
-	// was empty. The dispatch goroutine then starts no further hook call.
-	abandoned bool
 }
 
 // newOperationChangeQueue returns the queue for one invocation, or nil
@@ -125,19 +122,10 @@ func (q *operationChangeQueue) run(idle chan struct{}) {
 		}
 		// close clears pending when its context ends, but this change
 		// was already taken off the queue. Building its report takes
-		// time, so close can return in between. Without this check the
-		// hook would then start after OnInvocationEnd. A call that
-		// passes the check before close sets abandoned counts as
-		// already running.
-		q.mu.Lock()
-		abandoned := q.abandoned
-		q.mu.Unlock()
-		if abandoned {
-			continue
-		}
-		// The queue applies its own rule for OnInvocationEnd, stated on
-		// close. So this dispatch does not use the dispatcher's gate.
-		callPlugins(q.d, func(p *Plugin) {
+		// time, so close can return in between. The handler ends the
+		// dispatcher right after close returns. So this dispatch is
+		// gated, and it calls no hook once the dispatcher has ended.
+		dispatchNotification(q.d, func(p *Plugin) {
 			if p.OnOperationChange != nil {
 				p.OnOperationChange(q.ctx, info)
 			}
@@ -149,11 +137,13 @@ func (q *operationChangeQueue) run(idle chan struct{}) {
 // queued so far is dispatched, so that OnInvocationEnd follows them. The
 // handler calls it before each OnInvocationEnd dispatch.
 //
-// ctx bounds the wait. When ctx ends first, the changes not yet dispatched
-// are dropped, so that no hook starts after OnInvocationEnd. A hook call
-// already running cannot be interrupted. So it may still be running when
-// close returns, and therefore while OnInvocationEnd runs. The Plugin
-// documentation states this exception.
+// ctx bounds the wait. When ctx ends first, the changes still queued are
+// dropped. The queue goroutine may hold one more change, whose report it
+// is building. The dispatcher's gate decides that one: its hooks are not
+// called once pluginDispatcher.end has run. A hook call already running
+// cannot be interrupted. So it may still be running when close returns,
+// and therefore while OnInvocationEnd runs. The Plugin documentation
+// states this exception.
 func (q *operationChangeQueue) close(ctx context.Context) {
 	if q == nil {
 		return
@@ -170,7 +160,6 @@ func (q *operationChangeQueue) close(ctx context.Context) {
 	case <-ctx.Done():
 		q.mu.Lock()
 		q.pending = nil
-		q.abandoned = true
 		q.mu.Unlock()
 	}
 }

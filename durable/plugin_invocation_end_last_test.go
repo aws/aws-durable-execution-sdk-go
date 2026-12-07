@@ -459,7 +459,8 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 				}
 			}
 			dispatchNotification(d, count(&before))
-			dispatchInvocationEnd(d, context.Background(), context.Background(), count(&ends))
+			d.end(context.Background())
+			dispatchInvocationEnd(d, context.Background(), count(&ends))
 			dispatchNotification(d, count(&after))
 			if before != plugins || ends != plugins || after != 0 {
 				t.Errorf("%d plugins: calls before, at, after end = %d, %d, %d; want %d, %d, 0",
@@ -487,7 +488,8 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Fatalf("before end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
-		dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
+		d.end(context.Background())
+		dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Errorf("after end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
 		}
@@ -529,7 +531,8 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		}()
 
 		<-outerRunning
-		dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
+		d.end(context.Background())
+		dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
 		close(releaseOuter)
 
 		select {
@@ -573,7 +576,8 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		go func() {
 			defer close(endDone)
 			close(endStarted)
-			dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
+			d.end(context.Background())
+			dispatchInvocationEnd(d, context.Background(), func(*Plugin) {})
 		}()
 
 		for _, ch := range []chan struct{}{hookDone, endDone} {

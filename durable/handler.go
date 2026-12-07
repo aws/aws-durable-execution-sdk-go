@@ -710,15 +710,17 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	// response delivered before this point is reported before
 	// OnInvocationEnd, and none is reported after it.
 	//
+	// It then ends the dispatcher. That prevents later hooks from starting,
+	// and waits for the notification hooks that an unawaited branch is
+	// still running. The dispatcher is ended before info.Operations is
+	// built, so an OnOperationChange report that the queue was still
+	// building when close stopped waiting calls no hook.
+	//
 	// It then sets info.Operations to every operation the state holds at
 	// this point. The map is built only when a plugin implements
 	// OnInvocationEnd. The checkpointer is terminated on every path that
 	// reaches this function, so the state changes only through a call that
 	// is still in flight; see the wait above.
-	//
-	// dispatchInvocationEnd then prevents later hooks from starting, and
-	// waits for the notification hooks that an unawaited branch is still
-	// running.
 	//
 	// drainCtx bounds these two waits: the one for the queued
 	// OnOperationChange reports and the one for the running notification
@@ -730,11 +732,12 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 		drainCtx, cancel := withReserve(ctx, pluginDrainReserve)
 		defer cancel()
 		changes.close(drainCtx)
+		pd.end(drainCtx)
 		if pd.hasInvocationEndHook() {
 			ops, seq := state.snapshot()
 			info.Operations = operationsSnapshotInfo(in.DurableExecutionArn, state, depthBound, ops, seq)
 		}
-		dispatchInvocationEnd(pd, drainCtx, ctx, func(p *Plugin) {
+		dispatchInvocationEnd(pd, ctx, func(p *Plugin) {
 			if p.OnInvocationEnd != nil {
 				p.OnInvocationEnd(ctx, info)
 			}

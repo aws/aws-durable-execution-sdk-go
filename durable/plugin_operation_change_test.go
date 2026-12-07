@@ -512,11 +512,12 @@ func TestOperationChangeQueueClose(t *testing.T) {
 	}
 }
 
-// TestOperationChangeQueueCloseAbandonsReportBeingBuilt asserts that no
-// hook starts after close returned because its context ended. The queue
-// goroutine has taken a change off the queue and is building its report
-// when close returns. The hook is not called for that change.
-func TestOperationChangeQueueCloseAbandonsReportBeingBuilt(t *testing.T) {
+// TestOperationChangeQueueDropsReportBuiltAfterEnd asserts that no hook
+// starts after the dispatcher has ended. The queue goroutine has taken a
+// change off the queue and is building its report when close returns
+// because its context ended. The dispatcher is then ended, as the handler
+// does. The hook is not called for that change.
+func TestOperationChangeQueueDropsReportBuiltAfterEnd(t *testing.T) {
 	var calls atomic.Int32
 	d := newPluginDispatcher([]Plugin{{OnOperationChange: func(context.Context, OperationChangeHookInfo) {
 		calls.Add(1)
@@ -538,6 +539,7 @@ func TestOperationChangeQueueCloseAbandonsReportBeingBuilt(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	q.close(ended)
+	d.end(ended)
 	close(release)
 	select {
 	case <-idle:
@@ -546,7 +548,7 @@ func TestOperationChangeQueueCloseAbandonsReportBeingBuilt(t *testing.T) {
 	}
 
 	if got := calls.Load(); got != 0 {
-		t.Errorf("hook ran %d times, want 0: close returned before the report was built", got)
+		t.Errorf("hook ran %d times, want 0: the dispatcher ended before the report was built", got)
 	}
 }
 
