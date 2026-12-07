@@ -135,7 +135,11 @@ func (q *operationChangeQueue) run(idle chan struct{}) {
 		if abandoned {
 			continue
 		}
-		dispatchNotification(q.d, func(p *Plugin) {
+		// The queue applies its own rule for OnInvocationEnd, stated on
+		// close. So this dispatch does not use the dispatcher's gate:
+		// with the gate, OnInvocationEnd would wait for this call with
+		// no bound, and close bounds that wait by its context.
+		callPlugins(q.d, func(p *Plugin) {
 			if p.OnOperationChange != nil {
 				p.OnOperationChange(q.ctx, info)
 			}

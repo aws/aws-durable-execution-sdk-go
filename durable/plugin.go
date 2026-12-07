@@ -77,7 +77,10 @@ import (
 // of at least one operation. OnInvocationEnd fires last, once the
 // invocation's outcome is decided and recorded and every queued
 // OnOperationChange report is dispatched. Exactly one OnInvocationStart and
-// exactly one OnInvocationEnd fire per invocation. Every operation-level hook receives an
+// exactly one OnInvocationEnd fire per invocation. No hook of this
+// paragraph starts after OnInvocationEnd is dispatched; the Concurrency
+// section states what that means for a branch the handler did not await.
+// Every operation-level hook receives an
 // [OperationHookInfo] whose IsReplay reports whether the operation is
 // replayed from a checkpoint; each hook's documentation states when it
 // fires on replay. An operation beyond the depth set by
@@ -124,6 +127,27 @@ import (
 // one operation may run concurrently with a hook for another operation on
 // a concurrent branch, and EnrichLogContext may run concurrently with any
 // hook.
+//
+// OnInvocationEnd is the last hook the SDK starts. A handler can return
+// without awaiting a branch it started with [Go] or an Async variant. That
+// branch keeps running, and it can reach an operation after the invocation
+// has ended. The SDK then applies three rules:
+//
+//   - A notification hook (an On* field other than OnOperationChange) that
+//     is already running when the invocation ends is waited for. The
+//     OnInvocationEnd dispatch begins after it returns. The wait has no time
+//     bound, so a hook that blocks delays the invocation's response.
+//   - A notification hook or a wrap hook that would start after the
+//     OnInvocationEnd dispatch has begun is not called. The body that the
+//     wrap hook would have received runs without it.
+//   - A wrap hook that is already running is not waited for, because it
+//     contains user code. So the part of a wrap hook that follows its call
+//     to fn can run during or after OnInvocationEnd, or not at all when
+//     the process stops first. A plugin that shares state between a wrap
+//     hook and OnInvocationEnd must synchronize it.
+//
+// OnOperationChange follows its own rule, stated above. EnrichLogContext
+// is not a lifecycle hook and can run after OnInvocationEnd.
 //
 // # Wrap hooks
 //
@@ -208,7 +232,10 @@ type Plugin struct {
 	// to Lambda and the service will invoke the execution again. See the
 	// [PluginInvocationStatus] constants. It is the last hook of the
 	// invocation: WrapInvocation and the hooks of every operation the
-	// handler awaited have returned before it fires. On Succeeded it
+	// handler awaited have returned before it fires. It is also the last
+	// hook the SDK starts: no hook is called for an operation that a
+	// branch the handler did not await reaches afterwards. The
+	// Concurrency section of [Plugin] states the rules. On Succeeded it
 	// fires only after the result has been recorded, so a plugin never
 	// reports a success the execution has not committed. It fires on
 	// every invocation, whether the handler completed, suspended, or
@@ -944,8 +971,82 @@ func WithPluginChildOperationsDepth(depth int) HandlerOption {
 //
 // When no plugins are registered, all methods are no-ops with zero
 // allocation.
+//
+// The dispatcher also makes OnInvocationEnd the last hook it starts. A
+// branch that the handler did not await can reach an operation after the
+// invocation has ended. So every gated dispatch asks the dispatcher first,
+// and the dispatcher refuses once the OnInvocationEnd dispatch has begun.
+// See begin, end, and hasEnded.
 type pluginDispatcher struct {
 	plugins []Plugin
+
+	// mu guards the fields below.
+	mu sync.Mutex
+	// ended is set when the OnInvocationEnd dispatch begins. No gated
+	// notification hook and no wrap hook starts after that.
+	ended bool
+	// running counts the gated notification dispatches in progress.
+	running int
+	// idle is non-nil while end waits for running to reach zero. The
+	// dispatch that brings running to zero closes it.
+	idle chan struct{}
+}
+
+// begin registers one gated notification dispatch. It returns false when
+// the OnInvocationEnd dispatch has begun, and the caller then calls no
+// hook. When it returns true, the caller calls finish after its hooks
+// return.
+func (d *pluginDispatcher) begin() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ended {
+		return false
+	}
+	d.running++
+	return true
+}
+
+// finish ends the dispatch that a successful begin registered.
+func (d *pluginDispatcher) finish() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.running--
+	if d.running == 0 && d.idle != nil {
+		close(d.idle)
+		d.idle = nil
+	}
+}
+
+// end marks the invocation as ended and waits for the gated notification
+// dispatches in progress to return. After it returns, no gated notification
+// hook is running and none starts.
+//
+// The wait has no time bound, because a hook call cannot be interrupted.
+//
+// A counter is used instead of a sync.RWMutex for this reason. A hook can
+// reach a second dispatch on its own goroutine, for example by starting an
+// operation on the context it received. With a read-write mutex that second
+// read lock would wait behind end, and end would wait for the hook, so
+// neither would return. Here the second begin returns false at once.
+func (d *pluginDispatcher) end() {
+	d.mu.Lock()
+	d.ended = true
+	var idle chan struct{}
+	if d.running > 0 {
+		idle = make(chan struct{})
+		d.idle = idle
+	}
+	d.mu.Unlock()
+	if idle != nil {
+		<-idle
+	}
+}
+
+// hasEnded reports whether the OnInvocationEnd dispatch has begun.
+func (d *pluginDispatcher) hasEnded() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ended
 }
 
 // newPluginDispatcher creates a dispatcher from the plugins created for
@@ -1049,11 +1150,36 @@ func factoryErrorMessage(err error) (text string) {
 // and never affect execution. This is the dispatch behavior the Plugin
 // documentation describes as "dispatched from" the caller's goroutine.
 //
+// The dispatch is gated: it calls no hook once the OnInvocationEnd dispatch
+// has begun, and that dispatch waits for it. See pluginDispatcher.
+//
 // No-op when d is nil (zero overhead fast path).
 func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
+	if d == nil || !d.begin() {
+		return
+	}
+	defer d.finish()
+	callPlugins(d, call)
+}
+
+// dispatchInvocationEnd dispatches OnInvocationEnd through call. It first
+// ends the gated dispatches: it waits for the notification hooks already
+// running and prevents later ones from starting. So OnInvocationEnd is the
+// last hook the dispatcher starts.
+//
+// No-op when d is nil.
+func dispatchInvocationEnd(d *pluginDispatcher, call func(*Plugin)) {
 	if d == nil {
 		return
 	}
+	d.end()
+	callPlugins(d, call)
+}
+
+// callPlugins calls call for every plugin of d and returns once all calls
+// have returned. It applies no gate. dispatchNotification describes how the
+// calls are distributed over goroutines.
+func callPlugins(d *pluginDispatcher, call func(*Plugin)) {
 	if len(d.plugins) == 1 {
 		invokePluginSafely(&d.plugins[0], call)
 		return
@@ -1366,10 +1492,16 @@ type wrapHook = func(context.Context, wrapBody) (any, error)
 // panicking wrapper is skipped without running fn a second time; see
 // invokeWrapSafely. Returns fn(ctx) unchanged when d is nil.
 //
+// Once the OnInvocationEnd dispatch has begun, wrapChain calls no wrap hook
+// and returns fn(ctx), so OnInvocationEnd stays the last hook that starts.
+// A wrap hook that started earlier is not waited for: it contains user
+// code, and the invocation does not wait for user code in a branch the
+// handler did not await.
+//
 // getWrap extracts the wrap function from a plugin; return nil if the
 // plugin does not implement this particular wrap hook.
 func wrapChain(d *pluginDispatcher, ctx context.Context, getWrap func(*Plugin) wrapHook, fn wrapBody) (any, error) {
-	if d == nil {
+	if d == nil || d.hasEnded() {
 		return fn(ctx)
 	}
 

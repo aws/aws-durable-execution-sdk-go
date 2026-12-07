@@ -320,6 +320,13 @@ the handler waits for those calls before it dispatches `OnInvocationEnd`,
 so the hooks report their responses. The wait covers calls already sent
 only. It joins no branch, and the context's end bounds it.
 
+A branch can also reach an operation after `OnInvocationEnd` is
+dispatched. The plugin dispatcher calls no hook for it, so
+`OnInvocationEnd` is the last hook that starts. The dispatch first waits
+for the notification hooks that branches are already running. That wait
+covers hook calls only, and it joins no branch. The operation's body runs
+without its wrap hook.
+
 The checkpointer is terminated on every exit from the handler, not only
 on suspension. A single `defer` in `runHandler` performs the termination,
 so a handler that returns a result, returns an error, or panics terminates

@@ -715,13 +715,17 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	// OnInvocationEnd. The checkpointer is terminated on every path that
 	// reaches this function, so the state changes only through a call that
 	// is still in flight; see the wait above.
+	//
+	// dispatchInvocationEnd then waits for the notification hooks that an
+	// unawaited branch is still running, and prevents later hooks from
+	// starting.
 	invocationEnd := func(info InvocationEndHookInfo) {
 		changes.close(ctx)
 		if pd.hasInvocationEndHook() {
 			ops, seq := state.snapshot()
 			info.Operations = operationsSnapshotInfo(in.DurableExecutionArn, state, depthBound, ops, seq)
 		}
-		dispatchNotification(pd, func(p *Plugin) {
+		dispatchInvocationEnd(pd, func(p *Plugin) {
 			if p.OnInvocationEnd != nil {
 				p.OnInvocationEnd(ctx, info)
 			}

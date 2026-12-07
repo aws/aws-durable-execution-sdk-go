@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Changed: `OnInvocationEnd` is the last plugin hook the SDK starts
+
+A handler can return without awaiting a branch it started with `Go` or an
+Async variant. That branch keeps running. Before, the branch could reach an
+operation after the invocation had ended, and the SDK then called that
+operation's hooks after `OnInvocationEnd`. A plugin that sends its records
+in `OnInvocationEnd` received those calls too late to report them.
+
+Now the SDK starts no hook after the `OnInvocationEnd` dispatch begins:
+
+- A notification hook that is already running is waited for.
+  `OnInvocationEnd` starts after it returns. The wait has no time bound.
+- A notification hook or a wrap hook that would start later is not called.
+  The body that the wrap hook would have received runs without it.
+- A wrap hook that is already running is not waited for, because it
+  contains user code. Its code after the call to `fn` can still run during
+  or after `OnInvocationEnd`.
+
+The invocation still does not wait for the branch itself. `OnOperationChange`
+keeps its own rule, and `EnrichLogContext` can still run after
+`OnInvocationEnd`. See the Concurrency section of the `Plugin`
+documentation.
+
 ### Fixed: a child context, Map item, or Parallel branch records no outcome after the invocation suspends
 
 The body of a child context, a `Map` item, or a `Parallel` branch can
