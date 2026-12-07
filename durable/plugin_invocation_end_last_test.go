@@ -303,6 +303,9 @@ func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
 	}
 	select {
 	case remaining := <-endRemaining:
+		if remaining > pluginDrainReserve {
+			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at most %v: the invocation did not wait for the running hook", remaining, pluginDrainReserve)
+		}
 		// Half the reserve allows for scheduling delay on a loaded host.
 		if remaining < pluginDrainReserve/2 {
 			t.Errorf("time before the deadline at OnInvocationEnd = %v, want at least %v", remaining, pluginDrainReserve/2)
@@ -434,9 +437,10 @@ func TestInvocationReturnsBeforeDeadlineWhenInvocationEndBlocks(t *testing.T) {
 	if remaining > pluginEndReserve {
 		t.Errorf("time before the deadline at the response = %v, want at most %v: the invocation did not wait for OnInvocationEnd", remaining, pluginEndReserve)
 	}
-	// Half the reserve allows for scheduling delay on a loaded host.
-	if remaining < pluginEndReserve/2 {
-		t.Errorf("time before the deadline at the response = %v, want at least %v", remaining, pluginEndReserve/2)
+	// Without the reserve the wait lasts until the deadline, so the
+	// response then arrives at or after it.
+	if remaining <= 0 {
+		t.Errorf("time before the deadline at the response = %v, want a response before the deadline", remaining)
 	}
 }
 
@@ -486,6 +490,58 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
 		if got, err := run(); got != "body" || err != nil || wrapped != 1 {
 			t.Errorf("after end: result = %v, %v with %d wrap calls; want body, nil with 1", got, err, wrapped)
+		}
+	})
+
+	// The first plugin's wrap hook is running when the invocation ends,
+	// and it calls fn afterwards. The second plugin's wrap hook would
+	// start then, so it must be skipped.
+	t.Run("an inner wrap hook is not called when the outer hook calls fn after the end", func(t *testing.T) {
+		outerRunning := make(chan struct{})
+		releaseOuter := make(chan struct{})
+		innerCalls := 0
+		wrapWith := func(before func()) func(context.Context, OperationHookInfo, func(context.Context) (any, error)) (any, error) {
+			return func(ctx context.Context, _ OperationHookInfo, fn func(context.Context) (any, error)) (any, error) {
+				before()
+				return fn(ctx)
+			}
+		}
+		d := newPluginDispatcher([]Plugin{
+			{WrapChildContextFn: wrapWith(func() {
+				close(outerRunning)
+				<-releaseOuter
+			})},
+			{WrapChildContextFn: wrapWith(func() { innerCalls++ })},
+		})
+
+		type outcome struct {
+			result any
+			err    error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			result, err := wrapChain(d, context.Background(), func(p *Plugin) wrapHook {
+				return func(ctx context.Context, next wrapBody) (any, error) {
+					return p.WrapChildContextFn(ctx, OperationHookInfo{}, next)
+				}
+			}, func(context.Context) (any, error) { return "body", nil })
+			done <- outcome{result, err}
+		}()
+
+		<-outerRunning
+		dispatchInvocationEnd(d, context.Background(), context.Background(), func(*Plugin) {})
+		close(releaseOuter)
+
+		select {
+		case out := <-done:
+			if out.result != "body" || out.err != nil {
+				t.Errorf("result = %v, %v; want body, nil", out.result, out.err)
+			}
+		case <-time.After(orphanExitTiming):
+			t.Fatal("the wrap chain did not return")
+		}
+		if innerCalls != 0 {
+			t.Errorf("inner wrap hook calls = %d, want 0", innerCalls)
 		}
 	})
 

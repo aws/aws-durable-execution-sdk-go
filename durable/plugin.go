@@ -1015,7 +1015,8 @@ type pluginDispatcher struct {
 // the invocation stops waiting for the hooks that precede OnInvocationEnd:
 // the queued OnOperationChange reports and the notification hooks already
 // running. OnInvocationEnd then has this much time to run before the
-// deadline, however long an earlier hook takes.
+// deadline, however long those hooks take. The reserve bounds these two
+// waits only.
 const pluginDrainReserve = 500 * time.Millisecond
 
 // pluginEndReserve is the time before the invocation's deadline at which
@@ -1559,6 +1560,10 @@ type wrapHook = func(context.Context, wrapBody) (any, error)
 //
 // Once the OnInvocationEnd dispatch has begun, wrapChain calls no wrap hook
 // and returns fn(ctx), so OnInvocationEnd stays the last hook that starts.
+// Each link of the chain reads the gate again before it calls its hook. An
+// outer hook can still be running when the invocation ends, and it calls
+// its fn later. The hooks inside it are then skipped, and its fn runs the
+// next body.
 // A wrap hook that started earlier is not waited for: it contains user
 // code, and the invocation does not wait for user code in a branch the
 // handler did not await.
@@ -1584,6 +1589,9 @@ func wrapChain(d *pluginDispatcher, ctx context.Context, getWrap func(*Plugin) w
 		innerNext := next
 		wrapFn := wrap
 		next = func(c context.Context) (any, error) {
+			if d.hasEnded() {
+				return innerNext(c)
+			}
 			return invokeWrapSafely(c, wrapFn, innerNext)
 		}
 	}
