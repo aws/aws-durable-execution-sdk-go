@@ -148,7 +148,11 @@ import (
 //     synchronize it.
 //   - A notification hook or a wrap hook that would start after the
 //     OnInvocationEnd dispatch has begun is not called. The body that the
-//     wrap hook would have received runs without it.
+//     wrap hook would have received runs without it. The SDK decides this
+//     just before it calls the hook, and it holds no lock during a wrap
+//     hook call. So a wrap hook that the SDK decided to call just before
+//     the dispatch began can start while OnInvocationEnd runs. The next
+//     rule covers it.
 //   - A wrap hook that is already running is not waited for, because it
 //     contains user code. So the part of a wrap hook that follows its call
 //     to fn can run during or after OnInvocationEnd, or not at all when
@@ -165,6 +169,15 @@ import (
 // context without a deadline applies neither this bound nor the 500 ms
 // bound above: each wait then lasts until the hooks return or the context
 // ends.
+//
+// The two bounds apply to the waits named here and to no earlier work.
+// Before these waits, the invocation waits for the handler and for the
+// checkpoint calls already sent, until its context ends. It also calls the
+// OnOperationEnd hooks of the operations the handler did not reach. When
+// that work lasts beyond the 500 ms point, the queued OnOperationChange
+// reports are dropped and a running notification hook is not waited for.
+// When it lasts beyond the 50 ms point, OnInvocationEnd still starts, and
+// the invocation returns its response without waiting for it.
 //
 // # Wrap hooks
 //
@@ -1560,6 +1573,9 @@ type wrapHook = func(context.Context, wrapBody) (any, error)
 //
 // Once the OnInvocationEnd dispatch has begun, wrapChain calls no wrap hook
 // and returns fn(ctx), so OnInvocationEnd stays the last hook that starts.
+// A link reads the gate and then calls its hook without a lock, so a hook
+// whose link read the gate just before the dispatch began can start during
+// OnInvocationEnd. It counts as a wrap hook that is already running.
 // Each link of the chain reads the gate again before it calls its hook. An
 // outer hook can still be running when the invocation ends, and it calls
 // its fn later. The hooks inside it are then skipped, and its fn runs the

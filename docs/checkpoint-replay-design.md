@@ -329,7 +329,8 @@ context's deadline, or when the context ends. The wait for the queued
 `OnOperationChange` reports stops at the same point. The handler then waits
 for `OnInvocationEnd` until 50 ms before the deadline, and returns the
 response. The operation's body runs
-without its wrap hook.
+without its wrap hook. Neither bound covers the work before these waits,
+which the context's end bounds.
 
 The checkpointer is terminated on every exit from the handler, not only
 on suspension. A single `defer` in `runHandler` performs the termination,

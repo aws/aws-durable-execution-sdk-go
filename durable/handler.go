@@ -723,7 +723,9 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	// drainCtx bounds these two waits: the one for the queued
 	// OnOperationChange reports and the one for the running notification
 	// hooks. It ends pluginDrainReserve before the deadline of ctx, so
-	// OnInvocationEnd keeps that time whichever of the two is slow.
+	// OnInvocationEnd keeps that time whichever of the two is slow. The
+	// work before invocationEnd is not bounded by it: when that work
+	// lasts beyond the reserve, both waits return at once.
 	invocationEnd := func(info InvocationEndHookInfo) {
 		drainCtx, cancel := withReserve(ctx, pluginDrainReserve)
 		defer cancel()

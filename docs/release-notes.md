@@ -18,7 +18,10 @@ Now the SDK starts no hook after the `OnInvocationEnd` dispatch begins:
   time to run. It also stops when the context ends. When the wait stops
   first, that hook may still be running while `OnInvocationEnd` runs.
 - A notification hook or a wrap hook that would start later is not called.
-  The body that the wrap hook would have received runs without it.
+  The body that the wrap hook would have received runs without it. The SDK
+  decides this just before it calls the hook. So a wrap hook that the SDK
+  decided to call just before the dispatch began can start while
+  `OnInvocationEnd` runs.
 - A wrap hook that is already running is not waited for, because it
   contains user code. Its code after the call to `fn` can still run during
   or after `OnInvocationEnd`.
@@ -37,6 +40,13 @@ Two waits at the end of an invocation also change:
   invocation returns, and it may never complete.
 
 A context without a deadline applies neither bound.
+
+Both bounds apply to these waits only. The work before them is bounded by
+the invocation's context: the wait for the handler, the wait for the
+checkpoint calls already sent, and the `OnOperationEnd` hooks of the
+operations the handler did not reach. When that work lasts beyond the
+50 ms point, `OnInvocationEnd` still starts, and the invocation returns
+its response without waiting for it.
 
 The invocation still does not wait for the branch itself. `OnOperationChange`
 is otherwise unchanged, and `EnrichLogContext` can still run after
