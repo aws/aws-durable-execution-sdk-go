@@ -888,3 +888,57 @@ func TestOperationLifecycleStepInterruptedAtMostOnce(t *testing.T) {
 		t.Errorf("end Error = %v, want *StepError with ErrorType StepInterruptedError", evs[1].info.Error)
 	}
 }
+
+// TestOperationLifecycleStepReenteredInLiveContext asserts the start of a
+// step that has a checkpoint and is reached by a context that already runs
+// live. The state lists the wait before the step as updated, so the context
+// leaves replay when it receives the wait's outcome. The step's checkpoint
+// is READY after one failed attempt. The step is re-entered, so its start
+// reports IsReplay true, and the end of the attempt this invocation runs
+// reports IsReplay false.
+func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
+	rec := &opRecorder{}
+	var contextReplaying bool
+	handler := Wrap(func(ctx Context, _ string) (string, error) {
+		if err := Wait(ctx, "pause", time.Second); err != nil {
+			return "", err
+		}
+		contextReplaying = ctx.IsReplaying()
+		return Step(ctx, "retried", func(StepContext) (string, error) {
+			return "done", nil
+		})
+	}, withTestPlugins(rec.plugin()), withLambdaAPI(&fakePluginClient{}))
+
+	ops := []wireOperation{
+		lifecycleExecOp(),
+		{
+			Id: hashID("1"), Status: "SUCCEEDED", Type: "WAIT", SubType: "Wait", Name: "pause",
+			StartTimestamp: flexTimestamp{Time: lifecycleStart, Valid: true},
+			EndTimestamp:   flexTimestamp{Time: lifecycleEnd, Valid: true},
+		},
+		{
+			Id: hashID("2"), Status: "READY", Type: "STEP", SubType: "Step", Name: "retried",
+			StepDetails:    &wireStepDetails{Attempt: 1},
+			StartTimestamp: flexTimestamp{Time: lifecycleStart, Valid: true},
+		},
+	}
+	resp, err := handler(makePluginContext(), makePluginPayloadWithUpdated(t, "arn:test:lifecycle", "tok1", ops, []string{hashID("1")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPluginResponseStatus(t, resp, invocationSucceeded)
+	if contextReplaying {
+		t.Fatal("the context still replays after the updated wait, so the test does not cover a live context")
+	}
+
+	evs := eventsForName(rec.take(), "retried")
+	assertSequence(t, evs,
+		"start:retried:STARTED:true",
+		"end:retried:SUCCEEDED:false",
+	)
+	for _, ev := range evs {
+		if ev.info.Attempt != 2 {
+			t.Errorf("%s Attempt = %d, want 2", ev.hook, ev.info.Attempt)
+		}
+	}
+}

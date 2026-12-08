@@ -60,8 +60,23 @@ before the attempt start. The start reports `PluginOperationStarted`. Its
 is true when the operation already has a checkpoint.
 
 A `Step` re-entered for a retry already dispatched a start with status
-`PluginOperationStarted`. Its `IsReplay` is unchanged: it reports whether
-the enclosing context was replaying when it reached the step.
+`PluginOperationStarted`.
+
+### Changed: the start of a re-entered `Step` reports `IsReplay` true
+
+The plugin API is experimental, and this is a change to its hooks.
+
+A `Step` is re-entered when a previous invocation checkpointed it and
+recorded no outcome, for example a step whose retry is due.
+
+Before, the `OnOperationStart` of a re-entered `Step` reported whether the
+enclosing context was replaying when it reached the step. So the start
+could report `IsReplay` false for a step that already had a checkpoint.
+
+Now that start reports `IsReplay` true whenever the step already has a
+checkpoint, as the start of a re-entered `WaitForCondition` does. A step
+with no checkpoint still reports `IsReplay` false. `StartTimestamp` and
+the end are unchanged.
 
 ### Documented: a hook can fire after `OnInvocationEnd`
 

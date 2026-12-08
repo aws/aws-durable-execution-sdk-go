@@ -322,8 +322,9 @@ func retryDue(err error) time.Time {
 // invocation. The first poll is sent when the next attempt is due. The
 // invocation suspends instead when nothing else can make progress first.
 //
-// Operation lifecycle hooks: the live start is dispatched once per
-// invocation, before the first attempt the invocation runs. A step whose
+// Operation lifecycle hooks: the start is dispatched once per
+// invocation, before the first attempt the invocation runs. It reports
+// IsReplay true when the step already has a checkpoint. A step whose
 // previous attempt was interrupted under AtMostOnce replays its
 // start instead, with IsReplay true and the checkpointed start time. The end is
 // dispatched with the step's outcome; a step that is still waiting for an
@@ -350,9 +351,6 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 	if ec.unfinishedInSucceededContext(op) {
 		return zero, ec.parkUnfinishedReplay(op, id, string(OperationTypeStep), options.subType, name)
 	}
-
-	currentMode := executionMode(ec.mode.Load())
-	isReplay := currentMode == modeReplay || currentMode == modeReplaySucceededContext
 
 	// lastAttempt is the attempt this invocation ran last, 0 before the
 	// first. A READY record that omits the attempt count still advances.
@@ -446,10 +444,13 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 			}
 		}
 
-		// OnOperationStart for live execution, once per invocation.
+		// OnOperationStart, once per invocation, before the first attempt
+		// this invocation runs. op is nil for a step with no checkpoint,
+		// and the start is live. Else a previous invocation checkpointed
+		// the step and recorded no outcome, and the start is replayed.
 		if !started {
 			started = true
-			liveInfo = ec.operationHookInfo(id, name, string(OperationTypeStep), options.subType, isReplay)
+			liveInfo = ec.operationHookInfo(id, name, string(OperationTypeStep), options.subType, op != nil)
 			liveInfo.Attempt = attempt
 			liveInfo.StartTimestamp = time.Now()
 			dispatchOperationStart(ec, liveInfo, PluginOperationStarted)

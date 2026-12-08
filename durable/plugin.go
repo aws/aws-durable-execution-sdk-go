@@ -232,10 +232,8 @@ type Plugin struct {
 	// reports its checkpointed status with IsReplay true. A [Step] and a
 	// [WaitForCondition] are the exception: an invocation that re-enters
 	// one runs a new attempt, so the start reports
-	// [PluginOperationStarted] whatever the checkpointed status. A
-	// re-entered WaitForCondition reports IsReplay true. A re-entered
-	// Step reports whether the enclosing context was replaying when it
-	// reached the step. An operation
+	// [PluginOperationStarted] whatever the checkpointed status, with
+	// IsReplay true. An operation
 	// replayed from a terminal checkpoint dispatches no start, because
 	// the invocation that started it dispatched the start. A Step whose
 	// retry is scheduled and not yet due dispatches no hook until the
