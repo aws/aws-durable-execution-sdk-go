@@ -1306,6 +1306,30 @@ func checkpointedEndTime(op *operation) time.Time {
 	return time.Now()
 }
 
+// setCheckpointedEndTimes sets the times on info, the live end of an
+// operation whose start can be dispatched before the operation has a
+// checkpoint: a Step or a WaitForCondition. op is the operation's record
+// after the terminal checkpoint returned, or nil when the caller reads no
+// record.
+//
+// When op holds a start time and an end time, the end reports both. The
+// start of an operation with no checkpoint reported the SDK's clock, and
+// op's times come from the checkpoint. Reporting both from op keeps one
+// clock behind the two times, so their difference is the duration the
+// checkpoint records.
+//
+// op lacks a time when it is nil or when the response omitted the record
+// or one of its timestamps. The end then reports the current time and
+// keeps the start's StartTimestamp.
+func setCheckpointedEndTimes(info *OperationHookInfo, op *operation) {
+	if op == nil || op.startTimestamp.IsZero() || op.endTimestamp.IsZero() {
+		info.EndTimestamp = time.Now()
+		return
+	}
+	info.StartTimestamp = op.startTimestamp
+	info.EndTimestamp = op.endTimestamp
+}
+
 // callChildBody runs fn as the body of the child context child. While fn
 // runs on the parent's goroutine, the parent is not the innermost active
 // context, so a claim on the parent fails with [ErrWrongContext].

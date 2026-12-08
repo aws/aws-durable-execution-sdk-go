@@ -640,11 +640,11 @@ type OperationHookInfo struct {
 	// and OnOperationEnd; zero on hooks where not yet known. For an
 	// operation re-entered before it settled, it is the start time that
 	// the operation's checkpoint holds. The OnOperationEnd of a [Step]
-	// whose outcome this invocation recorded reports the start time of
-	// the step's terminal checkpoint when it reports that checkpoint's
-	// end time, so it can differ from the StartTimestamp of the step's
-	// OnOperationStart. On the attempt hooks it is when the attempt
-	// began, before WrapOperationAttemptFn.
+	// or a [WaitForCondition] whose outcome this invocation recorded
+	// reports the start time of the operation's terminal checkpoint when
+	// it reports that checkpoint's end time, so it can differ from the
+	// StartTimestamp of the operation's OnOperationStart. On the attempt
+	// hooks it is when the attempt began, before WrapOperationAttemptFn.
 	StartTimestamp time.Time
 
 	// EndTimestamp is when this operation reached a terminal state. Set on
@@ -652,10 +652,11 @@ type OperationHookInfo struct {
 	// the end time that the operation's terminal checkpoint holds. It is
 	// the current time when this invocation recorded the outcome and
 	// cannot read the checkpoint's end time: the checkpoint response
-	// omits it, or the operation is a [Step] under [AtLeastOnceAsync],
-	// whose SUCCEED the SDK does not wait for. The end of a [Step] whose
-	// checkpoint response omits the start time reports the current time
-	// too. So does an operation that writes no checkpoint. On
+	// omits it, or the operation is a [Step] whose SUCCEED the SDK
+	// queued under [AtLeastOnceAsync] and did not wait for. The end of a
+	// [Step] or a [WaitForCondition] whose checkpoint response omits the
+	// start time reports the current time too. So does an operation that
+	// writes no checkpoint. On
 	// OnOperationAttemptEnd it is when the attempt body and the
 	// WrapOperationAttemptFn hooks around it returned, for every
 	// outcome, read from the SDK's clock. Zero on OnOperationAttemptStart.

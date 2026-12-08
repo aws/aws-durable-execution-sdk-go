@@ -422,7 +422,7 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 					result, err := settleStepFailure[O](ec, id, name, options, &StepInterruptedError{Name: name}, nil, attempt, false)
 					if !errors.Is(err, errRetryScheduled) {
 						if err != nil && !errors.Is(err, errSuspendExecution) {
-							setStepEndTimes(&liveInfo, ec.state.get(id))
+							setCheckpointedEndTimes(&liveInfo, ec.state.get(id))
 							liveInfo.Error = err
 							dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 						}
@@ -464,11 +464,11 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// The attempt counts as executing from its START checkpoint through
 		// the checkpoint of its outcome, so an invocation whose handler blocks
 		// meanwhile waits for the outcome to be recorded before it suspends.
-		var payload string
+		var succeed queuedSucceed
 		result, err := func() (O, error) {
 			ec.suspend.enterExecuting()
 			defer ec.suspend.exitExecuting()
-			return executeStepAttempt(ec, id, name, fn, options, op, attempt, start, &payload)
+			return executeStepAttempt(ec, id, name, fn, options, op, attempt, start, &succeed)
 		}()
 		start = nil
 		lastAttempt = attempt
@@ -484,31 +484,30 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 
 		// OnOperationEnd for live execution. The outcome was recorded by
 		// this invocation, so the end is live even when the step was
-		// re-entered from STARTED, READY, or PENDING. See setStepEndTimes
-		// for the times the end reports.
+		// re-entered from STARTED, READY, or PENDING. See
+		// setCheckpointedEndTimes for the times the end reports.
 		liveInfo.IsReplay = false
-		// The terminal checkpoint has returned, and its response merged
-		// the step record into the state. So the record holds the
+		// The attempt waited for its terminal checkpoint, and the response
+		// merged the step record into the state. So the record holds the
 		// checkpointed times and result, which the end reports as the
 		// replayed end does.
 		//
-		// Under AtLeastOnceAsync the SUCCEED is queued without waiting, and
-		// a failure to decode the result can follow it. So the record may
-		// hold the times and the result or not, depending on timing. An
-		// end under AtLeastOnceAsync therefore reads no record. It reports
-		// the current time, and the payload the SUCCEED carries.
+		// The attempt did not wait when it queued a SUCCEED under
+		// AtLeastOnceAsync. The record then holds the times and the result
+		// or not, depending on timing. So that end reads no record. It
+		// reports the current time, and the payload the SUCCEED carries.
 		var rec *operation
-		endResult := payload
-		if options.semantics != AtLeastOnceAsync {
+		endResult := succeed.payload
+		if !succeed.unawaited {
 			rec = ec.state.get(id)
 			endResult = rec.operationResult()
 		}
 		if err == nil {
-			setStepEndTimes(&liveInfo, rec)
+			setCheckpointedEndTimes(&liveInfo, rec)
 			liveInfo.Result = endResult
 			dispatchOperationEnd(ec, liveInfo, PluginOperationSucceeded)
 		} else if !errors.Is(err, errSuspendExecution) {
-			setStepEndTimes(&liveInfo, rec)
+			setCheckpointedEndTimes(&liveInfo, rec)
 			liveInfo.Error = err
 			dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 		}
@@ -516,28 +515,6 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// OnOperationEnd.
 		return result, err
 	}
-}
-
-// setStepEndTimes sets the times on info, the end of a step whose outcome
-// this invocation recorded. op is the step's record after the terminal
-// checkpoint returned, or nil when the caller reads no record.
-//
-// When op holds a start time and an end time, the end reports both. The
-// start of a step with no checkpoint reported the SDK's clock, and op's
-// times come from the checkpoint. Reporting both from op keeps one clock
-// behind the two times, so their difference is the duration the
-// checkpoint records.
-//
-// op lacks a time when it is nil or when the response omitted the record
-// or one of its timestamps. The end then reports the current time and
-// keeps the start's StartTimestamp.
-func setStepEndTimes(info *OperationHookInfo, op *operation) {
-	if op == nil || op.startTimestamp.IsZero() || op.endTimestamp.IsZero() {
-		info.EndTimestamp = time.Now()
-		return
-	}
-	info.StartTimestamp = op.startTimestamp
-	info.EndTimestamp = op.endTimestamp
 }
 
 // stepReplayedInfo returns the end info of the replayed step id, whose
@@ -551,11 +528,20 @@ func stepReplayedInfo(ec *execContext, id, name, subType string, op *operation) 
 	return info
 }
 
+// queuedSucceed describes the SUCCEED that a step attempt queued. The
+// zero value means the attempt queued none.
+type queuedSucceed struct {
+	// payload is the serialized result that the SUCCEED carries.
+	payload string
+	// unawaited is true when the attempt queued the SUCCEED without
+	// waiting for it, as it does under AtLeastOnceAsync.
+	unawaited bool
+}
+
 // executeStepAttempt runs one attempt of the step body and checkpoints its
 // outcome. start, when non-nil, is the attempt's START, already queued by
-// StepAsync. payload receives the serialized result that the SUCCEED
-// carries.
-func executeStepAttempt[O any](ec *execContext, id, name string, fn func(StepContext) (O, error), options stepOptions, op *operation, attempt int, start *queuedStart, payload *string) (O, error) {
+// StepAsync. succeed receives what the attempt queued as its SUCCEED.
+func executeStepAttempt[O any](ec *execContext, id, name string, fn func(StepContext) (O, error), options stepOptions, op *operation, attempt int, start *queuedStart, succeed *queuedSucceed) (O, error) {
 	var zero O
 
 	if start != nil {
@@ -704,15 +690,16 @@ func executeStepAttempt[O any](ec *execContext, id, name string, fn func(StepCon
 		return zero, decodeErr
 	}
 
-	*payload = string(serialized)
+	succeed.payload = string(serialized)
 	update := stepUpdate(ec, id, name, options.subType, OperationActionSucceed)
-	update.Payload = aws.String(*payload)
+	update.Payload = aws.String(succeed.payload)
 	// Under AtLeastOnceAsync the SUCCEED is queued without waiting. The
 	// flusher sends calls in queue order, and the invocation sends every
 	// queued request before it reports an outcome, so a later recorded
 	// checkpoint implies this one is recorded too.
 	var cerr error
 	if options.semantics == AtLeastOnceAsync {
+		succeed.unawaited = true
 		cerr = ec.checkpointer.checkpointNoWait(ec, update)
 	} else {
 		cerr = ec.checkpointer.checkpoint(ec, []OperationUpdate{update})

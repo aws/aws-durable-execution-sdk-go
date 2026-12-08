@@ -950,8 +950,9 @@ func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
 }
 
 // stepEndTimeClient is a fake ExecutionClient. Its response to the SUCCEED
-// or FAIL of a step carries the step's terminal record with lifecycleEnd
-// as its end time. The record holds lifecycleStart as its start time
+// or FAIL of an operation of type STEP, which a WaitForCondition also is,
+// carries the operation's terminal record with lifecycleEnd as its end
+// time. The record holds lifecycleStart as its start time
 // unless omitStart is set.
 type stepEndTimeClient struct{ omitStart bool }
 
@@ -997,10 +998,13 @@ func (c stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Ch
 // succeeds, a step that fails with no retry, and an AtMostOnce step whose
 // previous attempt was interrupted.
 //
+// The failed end of an AtLeastOnceAsync step reports both too, because
+// the invocation waits for the FAIL.
+//
 // Otherwise the end reports the SDK's clock as EndTimestamp and the
 // StartTimestamp of the start. The cases are a record with no start time
-// and an AtLeastOnceAsync step that succeeds or fails. The invocation does
-// not wait for the SUCCEED of such a step.
+// and an AtLeastOnceAsync step that succeeds. The invocation does not wait
+// for the SUCCEED of such a step.
 func TestOperationLifecycleStepEndTimes(t *testing.T) {
 	interrupted := wireOperation{
 		Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: "Step", Name: "work",
@@ -1061,12 +1065,13 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			status: invocationSucceeded,
 		},
 		{
-			name:   "failed under AtLeastOnceAsync",
-			body:   func(StepContext) (string, error) { return "", errors.New("boom") },
-			opts:   []StepOption{WithSemantics(AtLeastOnceAsync), WithRetry(NoRetry())},
-			ops:    []wireOperation{lifecycleExecOp()},
-			want:   []string{"start:work:STARTED:false", "end:work:FAILED:false"},
-			status: invocationFailed,
+			name:       "failed under AtLeastOnceAsync",
+			body:       func(StepContext) (string, error) { return "", errors.New("boom") },
+			opts:       []StepOption{WithSemantics(AtLeastOnceAsync), WithRetry(NoRetry())},
+			ops:        []wireOperation{lifecycleExecOp()},
+			want:       []string{"start:work:STARTED:false", "end:work:FAILED:false"},
+			status:     invocationFailed,
+			checkpoint: true,
 		},
 	}
 	for _, tt := range tests {
@@ -1078,6 +1083,84 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 
 			before := time.Now()
 			resp, err := handler(makePluginContext(), makePluginPayload(t, "arn:test:lifecycle", "tok1", tt.ops))
+			after := time.Now()
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPluginResponseStatus(t, resp, tt.status)
+
+			evs := rec.take()
+			assertSequence(t, evs, tt.want...)
+			start, end := evs[0].info, evs[1].info
+			if tt.checkpoint {
+				if !end.StartTimestamp.Equal(lifecycleStart) {
+					t.Errorf("end StartTimestamp = %v, want the checkpointed %v", end.StartTimestamp, lifecycleStart)
+				}
+				if !end.EndTimestamp.Equal(lifecycleEnd) {
+					t.Errorf("end EndTimestamp = %v, want the checkpointed %v", end.EndTimestamp, lifecycleEnd)
+				}
+				return
+			}
+			if !end.StartTimestamp.Equal(start.StartTimestamp) {
+				t.Errorf("end StartTimestamp = %v, want the start's %v", end.StartTimestamp, start.StartTimestamp)
+			}
+			if end.EndTimestamp.Before(before) || end.EndTimestamp.After(after) {
+				t.Errorf("end EndTimestamp = %v, want the SDK's clock, from %v to %v", end.EndTimestamp, before, after)
+			}
+		})
+	}
+}
+
+// TestOperationLifecycleWaitForConditionEndTimes asserts the StartTimestamp
+// and EndTimestamp on the end of a WaitForCondition whose outcome this
+// invocation records. The checkpoint response carries the operation's
+// terminal record.
+//
+// When the record holds both times, the end reports both. The cases are a
+// condition that is met and a wait strategy that fails the operation.
+//
+// When the record holds no start time, the end reports the SDK's clock as
+// EndTimestamp and the StartTimestamp of the start.
+func TestOperationLifecycleWaitForConditionEndTimes(t *testing.T) {
+	tests := []struct {
+		name       string
+		decision   WaitDecision
+		client     stepEndTimeClient
+		want       []string
+		status     string
+		checkpoint bool // the end reports the record's times
+	}{
+		{
+			name:       "met",
+			want:       []string{"start:poll:STARTED:false", "end:poll:SUCCEEDED:false"},
+			status:     invocationSucceeded,
+			checkpoint: true,
+		},
+		{
+			name:       "failed by the wait strategy",
+			decision:   WaitDecision{Err: errors.New("gave up")},
+			want:       []string{"start:poll:STARTED:false", "end:poll:FAILED:false"},
+			status:     invocationFailed,
+			checkpoint: true,
+		},
+		{
+			name:   "record with no start time",
+			client: stepEndTimeClient{omitStart: true},
+			want:   []string{"start:poll:STARTED:false", "end:poll:SUCCEEDED:false"},
+			status: invocationSucceeded,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &opRecorder{}
+			handler := Wrap(func(ctx Context, _ string) (int, error) {
+				return WaitForCondition(ctx, "poll",
+					func(_ StepContext, n int) (int, error) { return n + 1, nil },
+					ConditionConfig[int]{WaitStrategy: func(int, int) WaitDecision { return tt.decision }})
+			}, withTestPlugins(rec.plugin()), withLambdaAPI(tt.client))
+
+			before := time.Now()
+			resp, err := handler(makePluginContext(), makePluginPayload(t, "arn:test:lifecycle", "tok1", []wireOperation{lifecycleExecOp()}))
 			after := time.Now()
 			if err != nil {
 				t.Fatal(err)

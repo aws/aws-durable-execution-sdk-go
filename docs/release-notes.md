@@ -85,25 +85,33 @@ The start of a step with no checkpoint still reports `IsReplay` false and
 the current time. The `IsReplay` of the end is unchanged. `StartTimestamp`
 on the attempt hooks is still when the attempt began.
 
-### Changed: the end of a `Step` reports its checkpointed times
+### Changed: the end of a `Step` or a `WaitForCondition` reports its checkpointed times
 
 The plugin API is experimental, and this is a change to its hooks.
 
-Before, the `OnOperationEnd` of a `Step` whose outcome the invocation
-recorded reported the current time as `EndTimestamp`.
+This entry covers the `OnOperationEnd` of a `Step` or a `WaitForCondition`
+whose outcome the invocation recorded.
 
-Now that end reports the end time that the step's terminal checkpoint
+Before, the end of a `Step` reported the current time as `EndTimestamp`.
+The end of a `WaitForCondition` reported the end time that its terminal
+checkpoint holds. Both ends reported the `StartTimestamp` of their
+`OnOperationStart`.
+
+Now the end reports the end time that the operation's terminal checkpoint
 holds. It also reports the start time that the checkpoint holds as
 `StartTimestamp`. So the two times of the end come from the checkpoint.
-For a step with no checkpoint before this invocation, the
+For an operation with no checkpoint before this invocation, the
 `OnOperationStart` reported the current time, so the `StartTimestamp` of
 the end can differ from it.
 
 Two ends still report the current time as `EndTimestamp` and the
-`StartTimestamp` of their start. One is the end of a step under
-`AtLeastOnceAsync`, succeeded or failed, because the SDK does not wait for
-that step's SUCCEED to be recorded. The other is an end whose checkpoint
-response omits the step's start time or its end time.
+`StartTimestamp` of their start. One is the end of a step whose SUCCEED
+the SDK queued under `AtLeastOnceAsync`, because the SDK does not wait for
+that SUCCEED to be recorded. The other is an end whose checkpoint response
+omits the operation's start time or its end time.
+
+A step that fails under `AtLeastOnceAsync` reports the checkpointed times,
+because the SDK waits for its FAIL to be recorded.
 
 `EndTimestamp` on the attempt hooks is unchanged.
 

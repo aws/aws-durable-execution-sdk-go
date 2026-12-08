@@ -203,14 +203,15 @@ func runWaitForCondition[S any](ec *execContext, id, name string, check func(Ste
 		}
 
 		// The end reports the outcome this invocation recorded. A suspension
-		// on a scheduled poll is not an outcome.
+		// on a scheduled poll is not an outcome. See
+		// setCheckpointedEndTimes for the times the end reports.
 		info.IsReplay = false
 		if err == nil {
-			info.EndTimestamp = checkpointedEndTime(ec.state.get(id))
+			setCheckpointedEndTimes(&info, ec.state.get(id))
 			info.Result = serialized
 			dispatchOperationEnd(ec, info, PluginOperationSucceeded)
 		} else if !errors.Is(err, errSuspendExecution) {
-			info.EndTimestamp = checkpointedEndTime(ec.state.get(id))
+			setCheckpointedEndTimes(&info, ec.state.get(id))
 			info.Error = err
 			dispatchOperationEnd(ec, info, PluginOperationFailed)
 		}
