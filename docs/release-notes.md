@@ -104,11 +104,13 @@ For an operation with no checkpoint before this invocation, the
 `OnOperationStart` reported the current time, so the `StartTimestamp` of
 the end can differ from it.
 
-Two ends still report the current time as `EndTimestamp` and the
+Two ends report the current time as `EndTimestamp` and the
 `StartTimestamp` of their start. One is the end of a step whose SUCCEED
 the SDK queued under `AtLeastOnceAsync`, because the SDK does not wait for
 that SUCCEED to be recorded. The other is an end whose checkpoint response
-omits the operation's start time or its end time.
+omits the operation's terminal record, its start time or its end time.
+Before, the end of a `WaitForCondition` whose checkpoint response omitted
+only the start time reported the checkpointed end time.
 
 A step that fails under `AtLeastOnceAsync` reports the checkpointed times,
 because the SDK waits for its FAIL to be recorded.

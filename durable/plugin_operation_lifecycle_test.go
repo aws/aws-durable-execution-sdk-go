@@ -953,8 +953,9 @@ func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
 // or FAIL of an operation of type STEP, which a WaitForCondition also is,
 // carries the operation's terminal record with lifecycleEnd as its end
 // time. The record holds lifecycleStart as its start time
-// unless omitStart is set.
-type stepEndTimeClient struct{ omitStart bool }
+// unless omitStart is set. The response carries no record when omitRecord
+// is set.
+type stepEndTimeClient struct{ omitStart, omitRecord bool }
 
 func (stepEndTimeClient) GetExecutionState(context.Context, GetExecutionStateInput) (GetExecutionStateOutput, error) {
 	return GetExecutionStateOutput{}, nil
@@ -984,7 +985,9 @@ func (c stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Ch
 		if !c.omitStart {
 			rec.StartTimestamp = aws.Time(lifecycleStart)
 		}
-		out.NewExecutionState = append(out.NewExecutionState, rec)
+		if !c.omitRecord {
+			out.NewExecutionState = append(out.NewExecutionState, rec)
+		}
 	}
 	return out, nil
 }
@@ -1002,14 +1005,22 @@ func (c stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Ch
 // the invocation waits for the FAIL.
 //
 // Otherwise the end reports the SDK's clock as EndTimestamp and the
-// StartTimestamp of the start. The cases are a record with no start time
-// and an AtLeastOnceAsync step that succeeds. The invocation does not wait
-// for the SUCCEED of such a step.
+// StartTimestamp of the start. The cases are a record with no start time,
+// an AtLeastOnceAsync step that succeeds, and a response with no record.
+// The invocation does not wait for the SUCCEED of an AtLeastOnceAsync
+// step. With no record in the response, the state still holds the READY
+// record of the re-entered step, which is not terminal.
 func TestOperationLifecycleStepEndTimes(t *testing.T) {
 	interrupted := wireOperation{
 		Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: "Step", Name: "work",
 		StepDetails:    &wireStepDetails{Attempt: 0},
 		StartTimestamp: flexTimestamp{Time: lifecycleStart, Valid: true},
+	}
+	ready := wireOperation{
+		Id: hashID("1"), Status: "READY", Type: "STEP", SubType: "Step", Name: "work",
+		StepDetails:    &wireStepDetails{Attempt: 1},
+		StartTimestamp: flexTimestamp{Time: lifecycleStart, Valid: true},
+		EndTimestamp:   flexTimestamp{Time: lifecycleEnd, Valid: true},
 	}
 	succeed := func(StepContext) (string, error) { return "done", nil }
 	tests := []struct {
@@ -1055,6 +1066,15 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			client: stepEndTimeClient{omitStart: true},
 			want:   []string{"start:work:STARTED:false", "end:work:SUCCEEDED:false"},
 			status: invocationSucceeded,
+		},
+		{
+			name:   "response with no record",
+			body:   func(StepContext) (string, error) { return "", errors.New("boom") },
+			opts:   []StepOption{WithRetry(NoRetry())},
+			ops:    []wireOperation{lifecycleExecOp(), ready},
+			client: stepEndTimeClient{omitRecord: true},
+			want:   []string{"start:work:STARTED:true", "end:work:FAILED:false"},
+			status: invocationFailed,
 		},
 		{
 			name:   "succeeded under AtLeastOnceAsync",

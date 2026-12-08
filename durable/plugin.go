@@ -655,7 +655,8 @@ type OperationHookInfo struct {
 	// omits it, or the operation is a [Step] whose SUCCEED the SDK
 	// queued under [AtLeastOnceAsync] and did not wait for. The end of a
 	// [Step] or a [WaitForCondition] whose checkpoint response omits the
-	// start time reports the current time too. So does an operation that
+	// terminal record or its start time reports the current time too. So
+	// does an operation that
 	// writes no checkpoint. On
 	// OnOperationAttemptEnd it is when the attempt body and the
 	// WrapOperationAttemptFn hooks around it returned, for every
