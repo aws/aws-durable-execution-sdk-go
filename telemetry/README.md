@@ -532,10 +532,143 @@ overwrite an earlier export for the same execution; aggregate by `executionArn`
 when querying. The exporter does not create indexes, templates or lifecycle
 policies, and does not retry or batch.
 
-Elasticsearch dynamically maps `executionArn` as `text` with a `keyword`
-subfield. Use `executionArn.keyword` for exact-match queries and aggregations.
-For a stable mapping, create an index template that maps `executionArn` as
-`keyword` before the first export.
+`Timeout` bounds a single request and defaults to 10 seconds when `Client` is
+nil. An injected `Client` keeps its own timeout and `Timeout` is ignored.
+
+**An index template is required before the first export.** `input`, `output`
+and `operations[].result` hold arbitrary JSON. With dynamic mapping,
+Elasticsearch fixes each field's type from its first value. A later record
+whose value has another type (string, object or number), or two operation
+results of different types in one record, is rejected with a 400 error and
+dropped. Create this template first. It sets `"dynamic": false`, maps the known
+scalar fields explicitly, and keeps unmapped fields such as `input`, `output`
+and `operations[].result` in `_source` without indexing them, so their type can
+vary:
+
+```
+PUT _index_template/durable-execution-telemetry
+{
+  "index_patterns": [
+    "durable-execution-telemetry*"
+  ],
+  "priority": 100,
+  "template": {
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "recordType": {
+          "type": "keyword"
+        },
+        "schemaVersion": {
+          "type": "keyword"
+        },
+        "emittedAt": {
+          "type": "date"
+        },
+        "executionArn": {
+          "type": "keyword"
+        },
+        "executionName": {
+          "type": "keyword"
+        },
+        "functionName": {
+          "type": "keyword"
+        },
+        "functionQualifier": {
+          "type": "keyword"
+        },
+        "region": {
+          "type": "keyword"
+        },
+        "accountId": {
+          "type": "keyword"
+        },
+        "status": {
+          "type": "keyword"
+        },
+        "startTime": {
+          "type": "date"
+        },
+        "endTime": {
+          "type": "date"
+        },
+        "durationMs": {
+          "type": "long"
+        },
+        "error": {
+          "properties": {
+            "name": {
+              "type": "keyword"
+            },
+            "message": {
+              "type": "text"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "operations": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "type": {
+              "type": "keyword"
+            },
+            "subType": {
+              "type": "keyword"
+            },
+            "parentId": {
+              "type": "keyword"
+            },
+            "status": {
+              "type": "keyword"
+            },
+            "startTime": {
+              "type": "date"
+            },
+            "endTime": {
+              "type": "date"
+            },
+            "durationMs": {
+              "type": "long"
+            },
+            "attempt": {
+              "type": "long"
+            },
+            "error": {
+              "properties": {
+                "name": {
+                  "type": "keyword"
+                },
+                "message": {
+                  "type": "text"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The template matches indexes named `durable-execution-telemetry*`. If you set
+another `IndexName`, change `index_patterns` to match it. Without this template,
+records whose `input`, `output` or operation results change type are rejected
+and dropped.
+
+With the template, `executionArn` is a `keyword` field, so exact-match queries
+and aggregations use `executionArn` directly.
+
+The API key or user needs the `index` (or `write`) privilege on the index. To
+let the first write create the index, it also needs `auto_configure` or
+`create_index`.
 
 This exporter appends records without a top-level `@timestamp`, which
 Elasticsearch data streams require. Use a regular index. A data stream works

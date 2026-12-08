@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // DefaultMaxRecordSizeBytesElastic is the default maximum record size in
@@ -90,9 +91,14 @@ func (e ElasticExporter) MarshalJSON() ([]byte, error) {
 // The exporter does not create indexes, templates or lifecycle policies,
 // and does not retry or batch.
 type ElasticExporter struct {
-	// Client is the HTTP client used for requests. If nil,
-	// http.DefaultClient is used.
+	// Client is the HTTP client used for requests. If nil, a default
+	// client with Timeout is used.
 	Client HTTPDoer
+
+	// Timeout bounds a single HTTP request. Defaults to
+	// DefaultHTTPExporterTimeout when zero and Client is nil. Ignored
+	// when Client is provided (the caller's client owns its timeout).
+	Timeout time.Duration
 
 	// Endpoint is the cluster's base URL, e.g.
 	// "https://my-deployment.es.us-west-2.aws.elastic-cloud.com". Required.
@@ -174,10 +180,15 @@ func (e *ElasticExporter) MaxRecordSizeBytes() int {
 	return DefaultMaxRecordSizeBytesElastic
 }
 
-// httpClient returns the configured HTTP client or http.DefaultClient.
+// httpClient returns the configured HTTP client, or a client with the
+// configured Timeout (DefaultHTTPExporterTimeout when zero).
 func (e *ElasticExporter) httpClient() HTTPDoer {
 	if e.Client != nil {
 		return e.Client
 	}
-	return http.DefaultClient
+	timeout := e.Timeout
+	if timeout == 0 {
+		timeout = DefaultHTTPExporterTimeout
+	}
+	return &http.Client{Timeout: timeout}
 }

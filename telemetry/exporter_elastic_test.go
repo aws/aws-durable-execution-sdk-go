@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type elasticCapture struct {
@@ -261,3 +262,47 @@ func TestElasticExporter_RedactsCredentials(t *testing.T) {
 }
 
 var _ SizeLimiter = (*ElasticExporter)(nil)
+
+func TestElasticExporter_Timeout_UnresponsiveServerFails(t *testing.T) {
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-unblock:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(unblock) })
+
+	exp := &ElasticExporter{Endpoint: srv.URL, APIKey: "k", Timeout: 100 * time.Millisecond}
+
+	start := time.Now()
+	err := exp.Export(context.Background(), Record{RecordType: RecordType, SchemaVersion: SchemaVersion})
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("Export took %v, expected to fail near the 100ms timeout", elapsed)
+	}
+}
+
+func TestElasticExporter_DefaultClientTimeout(t *testing.T) {
+	c, ok := (&ElasticExporter{}).httpClient().(*http.Client)
+	if !ok {
+		t.Fatal("expected default client to be *http.Client")
+	}
+	if c.Timeout != DefaultHTTPExporterTimeout {
+		t.Errorf("expected default Timeout %v, got %v", DefaultHTTPExporterTimeout, c.Timeout)
+	}
+}
+
+func TestElasticExporter_InjectedClientUntouched(t *testing.T) {
+	injected := &http.Client{}
+	exp := &ElasticExporter{Client: injected, Timeout: time.Second}
+	if exp.httpClient() != HTTPDoer(injected) {
+		t.Error("injected Client must be used as is")
+	}
+	if injected.Timeout != 0 {
+		t.Errorf("injected client Timeout changed to %v", injected.Timeout)
+	}
+}
