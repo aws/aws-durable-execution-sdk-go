@@ -69,8 +69,7 @@ It needs Go 1.26 or later.
 go run golang.org/x/exp/cmd/gorelease@latest -base=v1.0.0
 ```
 
-`gorelease` reports a change to the experimental plugin API as
-incompatible. The compatibility promise allows such a change in a minor
+`gorelease` reports a change to an experimental API as incompatible. The compatibility promise allows such a change in a minor
 release. Any other incompatible change needs a new major version.
 
 ## Releasing the SDK
@@ -194,8 +193,8 @@ problem and release the next version.
 `docs/release-notes.md` records the changes under a heading for each SDK
 release. Write the notes of a GitHub Release from those entries. Each
 GitHub Release covers one module, so its notes list only that module's
-changes. Name every change to the experimental plugin API, because a
-minor release may break it. When an SDK release changes the plugin API,
+changes. Name every change to an experimental API, because a minor
+release may break it. When an SDK release changes the plugin API,
 its notes also name the telemetry version that supports the change.
 Release that telemetry version right after the SDK.
 

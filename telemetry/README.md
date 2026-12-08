@@ -5,11 +5,9 @@ snapshot records to configurable destinations as durable workflows run, complete
 or fail. Records capture execution metadata, timing, operation details, and
 content fields (inputs, outputs, errors) for diagnostics and monitoring.
 
-> This module is built on the experimental plugin API (`durable.Plugin`,
-> `durable.PluginFactory`, `durable.WithPlugins`), so its versions stay
-> below v1. Any release may change the `telemetry` package API and the
-> record schema. Upgrade this module together with the SDK. See Versioning
-> in the [root README](../README.md#versioning).
+> This module's versions stay below v1. Any release may change the
+> `telemetry` package API and the record schema. See Versioning in the
+> [root README](../README.md#versioning).
 
 ## Installation
 

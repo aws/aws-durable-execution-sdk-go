@@ -143,14 +143,13 @@
 //
 // The module follows semantic versioning. Code written against a v1
 // release keeps compiling and working as documented with every later v1
-// release, with two exceptions. The plugin instrumentation API is
-// experimental, and any part of it may change or be removed in a minor
-// release. [Plugin] lists what the plugin API comprises. The step pause
-// API is experimental too. It comprises [RetryDecision.Pause],
-// [RetryConfig.PauseEvery], [ExecutionPauser] and its input and output
-// types, [WithOnPause], [WithSubmitterOnPause], and [StepPauseInfo].
-// The [AtLeastOnceAsync] step semantics value is experimental as well.
-// Each of these declarations carries an EXPERIMENTAL marker.
+// release, with two exceptions. The step pause API is experimental, and
+// any part of it may change or be removed in a minor release. It
+// comprises [RetryDecision.Pause], [RetryConfig.PauseEvery],
+// [ExecutionPauser] and its input and output types, [WithOnPause],
+// [WithSubmitterOnPause], and [StepPauseInfo]. The [AtLeastOnceAsync]
+// step semantics value is experimental as well. Each of these
+// declarations carries an EXPERIMENTAL marker.
 //
 // # Struct Literals
 //

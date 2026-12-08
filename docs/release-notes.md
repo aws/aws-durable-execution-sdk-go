@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Changed: the plugin API is stable
+
+The plugin API is no longer experimental. The compatibility promise of the
+module's v1 releases now covers it. This entry changes documentation only.
+It closes issue #56.
+
+- The plugin API comprises `Plugin`, `PluginFactory`, `PluginFactoryFunc`,
+  `PluginRegistration`, `RegisteredPluginFactory`, `WithPlugins`,
+  `WithPluginChildOperationsDepth`, the hook info types, and the
+  `PluginInvocationStatus`, `PluginOperationStatus`, and
+  `PluginAttemptOutcome` types and constants.
+- None of these carries an `EXPERIMENTAL` marker now.
+- A minor release may add hook fields to `Plugin`, fields to the hook info
+  types and to `PluginRegistration`, and status and outcome constants. So
+  construct these structs with keyed fields, and tolerate status and
+  outcome values you do not know.
+- The step pause API and `AtLeastOnceAsync` stay experimental.
+- The telemetry module stays below v1.
+
 ### Changed: the telemetry plugin calls each exporter one call at a time
 
 This is a breaking change to the `telemetry.Flusher` interface and to the

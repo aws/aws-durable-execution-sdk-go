@@ -1316,10 +1316,6 @@ dropped.
 
 ## Plugin API
 
-The plugin instrumentation API is experimental. Any part of it may change
-or be removed in a minor release, as [Versioning](#versioning) describes.
-[docs/release-notes.md](docs/release-notes.md) records each change.
-
 The plugin instrumentation API gives observability and tracing integrations
 hooks into the lifecycle of an execution. A `durable.Plugin` is a struct of
 optional hook functions. You register a `durable.PluginFactory`, not a
@@ -1446,26 +1442,19 @@ later v1 release. A minor release may add fields to exported structs, so
 construct structs with keyed fields, as the
 [Go 1 compatibility promise](https://go.dev/doc/go1compat) advises.
 
-The [plugin API](#plugin-api) and the
-[step pause API](#pausing-from-a-retry-decision-experimental) are the two
-exceptions. Each is experimental, and any part of it may change or be
-removed in a minor release. The plugin API comprises `durable.Plugin`,
-`durable.PluginFactory`, `durable.PluginFactoryFunc`, `durable.WithPlugins`,
-`durable.WithPluginChildOperationsDepth`, the hook info types, and the
-plugin status and outcome types and constants. The step pause API
-comprises `durable.RetryDecision.Pause`, `durable.RetryConfig.PauseEvery`,
-`durable.ExecutionPauser`, `durable.PauseExecutionInput`,
-`durable.PauseExecutionOutput`, `durable.WithOnPause`,
-`durable.WithSubmitterOnPause`, `durable.StepPauseInfo`, and the
-`durabletest.LocalRunner` pause methods. Each of these carries an `EXPERIMENTAL` marker in its
-documentation.
+The [step pause API](#pausing-from-a-retry-decision-experimental) is
+experimental, and any part of it may change or be removed in a minor
+release. It comprises `durable.RetryDecision.Pause`,
+`durable.RetryConfig.PauseEvery`, `durable.ExecutionPauser`,
+`durable.PauseExecutionInput`, `durable.PauseExecutionOutput`,
+`durable.WithOnPause`, `durable.WithSubmitterOnPause`,
+`durable.StepPauseInfo`, and the `durabletest.LocalRunner` pause methods.
+Each of these carries an `EXPERIMENTAL` marker in its documentation.
 
 The telemetry and analysis modules stay below v1. So any release of either
 module may make incompatible changes, and for telemetry that includes its
 record schema. Each telemetry release requires the SDK version it was
-released with. A later SDK release may change the plugin API in a way
-that an earlier telemetry release does not support, so upgrade telemetry
-together with the SDK.
+released with.
 
 [docs/release-notes.md](docs/release-notes.md) records the changes in each
 release, including every change to the plugin API.
