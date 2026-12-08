@@ -638,9 +638,9 @@ type OperationHookInfo struct {
 
 	// StartTimestamp is when this operation began. Set on OnOperationStart
 	// and OnOperationEnd; zero on hooks where not yet known. For an
-	// operation re-entered before it settled, it is the start time of the
-	// operation's checkpoint, so every invocation that re-enters the
-	// operation reports the same time.
+	// operation re-entered before it settled, it is the start time that
+	// the operation's checkpoint holds, or the current time when the
+	// checkpoint holds none.
 	// On the attempt hooks it is when the attempt began, before
 	// WrapOperationAttemptFn.
 	StartTimestamp time.Time

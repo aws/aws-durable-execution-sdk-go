@@ -78,10 +78,8 @@ reported a different start for the same step.
 
 Now that start reports `IsReplay` true whenever the step already has a
 checkpoint, as the start of a re-entered `WaitForCondition` does. The
-start and the end report the start time of the step's checkpoint as
-`StartTimestamp`. So every invocation that re-enters the step reports the
-same start, and the time from `StartTimestamp` to `EndTimestamp` covers
-every attempt and the delays between them.
+start and the end report the start time that the step's checkpoint holds
+as `StartTimestamp`, or the current time when the checkpoint holds none.
 
 A step with no checkpoint still reports `IsReplay` false and the current
 time. The `IsReplay` of the end is unchanged. `StartTimestamp` on the

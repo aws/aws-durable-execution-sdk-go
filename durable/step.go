@@ -449,8 +449,8 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// and the start is live. Else a previous invocation checkpointed
 		// the step and recorded no outcome, and the start is replayed.
 		//
-		// A replayed start reports the checkpoint's start time, so every
-		// invocation that re-enters the step reports the same start. A
+		// A replayed start reports the start time that the checkpoint
+		// holds, or the current time when the checkpoint holds none. A
 		// live start has no checkpoint yet and reports the current time.
 		if !started {
 			started = true
