@@ -498,16 +498,14 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// end under AtLeastOnceAsync therefore reads no record. It reports
 		// the current time, and the payload the SUCCEED carries.
 		var rec *operation
+		endResult := payload
 		if options.semantics != AtLeastOnceAsync {
 			rec = ec.state.get(id)
+			endResult = rec.operationResult()
 		}
 		if err == nil {
 			setStepEndTimes(&liveInfo, rec)
-			if options.semantics == AtLeastOnceAsync {
-				liveInfo.Result = payload
-			} else {
-				liveInfo.Result = rec.operationResult()
-			}
+			liveInfo.Result = endResult
 			dispatchOperationEnd(ec, liveInfo, PluginOperationSucceeded)
 		} else if !errors.Is(err, errSuspendExecution) {
 			setStepEndTimes(&liveInfo, rec)
