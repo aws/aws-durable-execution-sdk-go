@@ -895,7 +895,8 @@ func TestOperationLifecycleStepInterruptedAtMostOnce(t *testing.T) {
 // leaves replay when it receives the wait's outcome. The step's checkpoint
 // is READY after one failed attempt. The step is re-entered, so its start
 // reports IsReplay true, and the end of the attempt this invocation runs
-// reports IsReplay false.
+// reports IsReplay false. The start and the end both report the start time
+// of the step's checkpoint.
 func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
 	rec := &opRecorder{}
 	var contextReplaying bool
@@ -939,6 +940,9 @@ func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
 	for _, ev := range evs {
 		if ev.info.Attempt != 2 {
 			t.Errorf("%s Attempt = %d, want 2", ev.hook, ev.info.Attempt)
+		}
+		if !ev.info.StartTimestamp.Equal(lifecycleStart) {
+			t.Errorf("%s StartTimestamp = %v, want the checkpointed %v", ev.hook, ev.info.StartTimestamp, lifecycleStart)
 		}
 	}
 }

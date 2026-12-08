@@ -448,11 +448,15 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// this invocation runs. op is nil for a step with no checkpoint,
 		// and the start is live. Else a previous invocation checkpointed
 		// the step and recorded no outcome, and the start is replayed.
+		//
+		// A replayed start reports the checkpoint's start time, so every
+		// invocation that re-enters the step reports the same start. A
+		// live start has no checkpoint yet and reports the current time.
 		if !started {
 			started = true
 			liveInfo = ec.operationHookInfo(id, name, string(OperationTypeStep), options.subType, op != nil)
 			liveInfo.Attempt = attempt
-			liveInfo.StartTimestamp = time.Now()
+			liveInfo.StartTimestamp = checkpointedStartTime(op)
 			dispatchOperationStart(ec, liveInfo, PluginOperationStarted)
 		}
 		liveInfo.Attempt = attempt
@@ -602,7 +606,8 @@ func executeStepAttempt[O any](ec *execContext, id, name string, fn func(StepCon
 	// Every attempt-end info carries this time, so a failed and a
 	// succeeded attempt measure the same span. The success hook fires
 	// after the checkpoint, but the checkpoint is not part of the attempt.
-	// The time comes from the SDK's clock, as StartTimestamp does.
+	// The time comes from the SDK's clock, as the attempt's StartTimestamp
+	// does.
 	attemptEnd := attemptInfo.OperationHookInfo
 	attemptEnd.EndTimestamp = time.Now()
 	if wrappedErr != nil {

@@ -637,8 +637,11 @@ type OperationHookInfo struct {
 	ChildrenOmitted bool
 
 	// StartTimestamp is when this operation began. Set on OnOperationStart
-	// and OnOperationEnd; zero on hooks where not yet known. On the attempt
-	// hooks it is when the attempt began, before WrapOperationAttemptFn.
+	// and OnOperationEnd; zero on hooks where not yet known. For an
+	// operation re-entered before it settled, it is the start time of the
+	// operation's checkpoint, so it does not change between invocations.
+	// On the attempt hooks it is when the attempt began, before
+	// WrapOperationAttemptFn.
 	StartTimestamp time.Time
 
 	// EndTimestamp is when this operation reached a terminal state. Set on
