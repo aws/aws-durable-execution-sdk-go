@@ -578,6 +578,47 @@ func TestDispatcherAfterInvocationEnd(t *testing.T) {
 		}
 	})
 
+	// The context has ended before the dispatch, so no time is left to
+	// wait. OnInvocationEnd still starts, and the dispatch returns without
+	// waiting for it.
+	t.Run("the end dispatch does not wait when the context has ended", func(t *testing.T) {
+		hookRunning := make(chan struct{})
+		releaseHook := make(chan struct{})
+		hookReturned := make(chan struct{})
+		d := newPluginDispatcher([]Plugin{{OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
+			defer close(hookReturned)
+			close(hookRunning)
+			<-releaseHook
+		}}})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			d.end(ctx)
+			dispatchInvocationEnd(d, ctx, func(p *Plugin) {
+				p.OnInvocationEnd(ctx, InvocationEndHookInfo{})
+			})
+		}()
+		select {
+		case <-returned:
+		case <-time.After(orphanExitTiming):
+			t.Error("the dispatch waited for OnInvocationEnd after the context ended")
+		}
+		select {
+		case <-hookRunning:
+		case <-time.After(orphanExitTiming):
+			t.Error("OnInvocationEnd did not start")
+		}
+		close(releaseHook)
+		select {
+		case <-hookRunning:
+			<-hookReturned
+		default:
+		}
+	})
+
 	// A hook can reach a second dispatch on its own goroutine, for example
 	// by starting an operation on the context it received. The invocation
 	// end waits for the hook, so the second dispatch must return without
