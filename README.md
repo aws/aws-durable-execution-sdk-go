@@ -1449,7 +1449,8 @@ release. It comprises `durable.RetryDecision.Pause`,
 `durable.PauseExecutionInput`, `durable.PauseExecutionOutput`,
 `durable.WithOnPause`, `durable.WithSubmitterOnPause`,
 `durable.StepPauseInfo`, and the `durabletest.LocalRunner` pause methods.
-Each of these carries an `EXPERIMENTAL` marker in its documentation.
+The `durable.AtLeastOnceAsync` step semantics value is experimental as
+well. Each of these carries an `EXPERIMENTAL` marker in its documentation.
 
 The telemetry and analysis modules stay below v1. So any release of either
 module may make incompatible changes, and for telemetry that includes its

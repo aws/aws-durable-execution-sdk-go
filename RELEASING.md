@@ -69,8 +69,11 @@ It needs Go 1.26 or later.
 go run golang.org/x/exp/cmd/gorelease@latest -base=v1.0.0
 ```
 
-`gorelease` reports a change to an experimental API as incompatible. The compatibility promise allows such a change in a minor
-release. Any other incompatible change needs a new major version.
+`gorelease` reports a change to an experimental API as incompatible. The
+compatibility promise allows such a change in a minor release. The plugin
+API was experimental in v1.0.0. So a difference in it from v1.0.0 is
+allowed in the release that makes it stable. Any other incompatible change
+needs a new major version.
 
 ## Releasing the SDK
 

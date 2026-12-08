@@ -5,8 +5,12 @@
 ### Changed: the plugin API is stable
 
 The plugin API is no longer experimental. The compatibility promise of the
-module's v1 releases now covers it. This entry changes documentation only.
-It closes issue #56.
+module's v1 releases covers it from this release on. This entry changes
+documentation only. It closes issue #56.
+
+Other entries in this release call the plugin API experimental. They
+describe changes made before this one. Those changes are part of the stable
+API.
 
 - The plugin API comprises `Plugin`, `PluginFactory`, `PluginFactoryFunc`,
   `PluginRegistration`, `RegisteredPluginFactory`, `WithPlugins`,
