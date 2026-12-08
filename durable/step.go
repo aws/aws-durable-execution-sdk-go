@@ -496,11 +496,17 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// AtLeastOnceAsync. The record then holds the times and the result
 		// or not, depending on timing. So that end reads no record. It
 		// reports the current time, and the payload the SUCCEED carries.
+		//
+		// The response to an awaited SUCCEED can omit the record. The
+		// state then holds no SUCCEEDED record, and the end reports the
+		// payload too.
 		var rec *operation
 		endResult := succeed.payload
 		if !succeed.unawaited {
 			rec = ec.state.get(id)
-			endResult = rec.operationResult()
+			if rec != nil && rec.status == statusSucceeded {
+				endResult = rec.operationResult()
+			}
 		}
 		if err == nil {
 			setCheckpointedEndTimes(&liveInfo, rec)

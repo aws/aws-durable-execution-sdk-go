@@ -1010,6 +1010,9 @@ func (c stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Ch
 // The invocation does not wait for the SUCCEED of an AtLeastOnceAsync
 // step. With no record in the response, the state still holds the READY
 // record of the re-entered step, which is not terminal.
+//
+// A succeeded end reports the serialized result in every case, also when
+// the response carries no record.
 func TestOperationLifecycleStepEndTimes(t *testing.T) {
 	interrupted := wireOperation{
 		Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: "Step", Name: "work",
@@ -1068,13 +1071,21 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			status: invocationSucceeded,
 		},
 		{
-			name:   "response with no record",
+			name:   "failed, response with no record",
 			body:   func(StepContext) (string, error) { return "", errors.New("boom") },
 			opts:   []StepOption{WithRetry(NoRetry())},
 			ops:    []wireOperation{lifecycleExecOp(), ready},
 			client: stepEndTimeClient{omitRecord: true},
 			want:   []string{"start:work:STARTED:true", "end:work:FAILED:false"},
 			status: invocationFailed,
+		},
+		{
+			name:   "succeeded, response with no record",
+			body:   succeed,
+			ops:    []wireOperation{lifecycleExecOp()},
+			client: stepEndTimeClient{omitRecord: true},
+			want:   []string{"start:work:STARTED:false", "end:work:SUCCEEDED:false"},
+			status: invocationSucceeded,
 		},
 		{
 			name:   "succeeded under AtLeastOnceAsync",
@@ -1112,6 +1123,9 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			evs := rec.take()
 			assertSequence(t, evs, tt.want...)
 			start, end := evs[0].info, evs[1].info
+			if tt.status == invocationSucceeded && end.Result != `"done"` {
+				t.Errorf("end Result = %q, want %q", end.Result, `"done"`)
+			}
 			if tt.checkpoint {
 				if !end.StartTimestamp.Equal(lifecycleStart) {
 					t.Errorf("end StartTimestamp = %v, want the checkpointed %v", end.StartTimestamp, lifecycleStart)
