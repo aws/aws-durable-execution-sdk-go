@@ -229,9 +229,9 @@ outcome is new in three cases:
 
 A later invocation that replays the operation dispatches no start. It
 dispatches no end either, unless it lists the operation in
-`UpdatedOperations` again. An abandoned `Map` or `Parallel` item dispatches
-no end in any invocation; see "an abandoned Map or Parallel item dispatches
-no end" above.
+`UpdatedOperations` again. An abandoned `Map` or `Parallel` item that
+recorded no outcome dispatches no end in any invocation; see "an abandoned
+Map or Parallel item dispatches no end" above.
 
 An end can repeat when an invocation fails and is retried. The retry can
 list in `UpdatedOperations` an operation whose end the failed invocation
