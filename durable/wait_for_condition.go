@@ -72,11 +72,12 @@ func WaitForCondition[S any](ctx Context, name string, check func(StepContext, S
 //
 // Operation lifecycle hooks: the polling operation dispatches at most one
 // start and at most one end per invocation, besides the attempt-level hooks
-// each poll attempt dispatches. The start is dispatched once, by the
-// invocation that runs the first attempt, before that attempt's hooks: live
-// with status STARTED, or, when a previous invocation checkpointed the START
-// and recorded no outcome, replayed with the checkpointed status. A later
-// invocation that runs a further attempt dispatches no start. The end is
+// each poll attempt dispatches. Every invocation that runs an attempt
+// dispatches the start once, before the hooks of the first attempt it runs,
+// with status STARTED and Attempt set to that attempt. The start is live
+// when the operation has no checkpoint. It is replayed, with IsReplay true
+// and the checkpointed start time, when a previous invocation checkpointed
+// the operation and recorded no outcome. The end is
 // dispatched when polling stops: live, with SUCCEEDED and the final state
 // as Result or FAILED and the returned error, and Attempt set to the final
 // attempt count. An operation replayed from a terminal checkpoint
@@ -166,21 +167,17 @@ func runWaitForCondition[S any](ec *execContext, id, name string, check func(Ste
 			}
 		}
 
-		// The operation's start belongs to its first attempt. op is nil for a
-		// live first attempt; else a previous invocation checkpointed the START
-		// and recorded no outcome, and the start is replayed with its status.
+		// The start is dispatched before the first attempt this invocation
+		// runs. op is nil for a live first attempt. Else a previous
+		// invocation checkpointed the operation and recorded no outcome, and
+		// the start is replayed. Either start reports STARTED, as a step's
+		// does: the invocation is about to run an attempt.
 		if !startDispatched {
 			startDispatched = true
 			info = ec.operationHookInfo(id, name, string(OperationTypeStep), OperationSubTypeWaitForCondition, op != nil)
 			info.StartTimestamp = checkpointedStartTime(op)
-			if attempt == 1 {
-				status := PluginOperationStarted
-				if op != nil {
-					status = toPluginOperationStatus(op.status)
-				}
-				info.Attempt = attempt
-				dispatchOperationStart(ec, info, status)
-			}
+			info.Attempt = attempt
+			dispatchOperationStart(ec, info, PluginOperationStarted)
 		}
 		info.Attempt = attempt
 

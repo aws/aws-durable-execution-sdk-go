@@ -179,10 +179,11 @@ func TestOperationLifecycleParallelBranchNames(t *testing.T) {
 	}
 }
 
-// TestOperationLifecycleBatchAbandonedItems asserts that items the batch
-// abandons on early completion dispatch an end with status STARTED, the
-// status of their checkpoint, once every worker has drained and before the
-// batch end. The abandoned branches spin on steps until the abandon signal
+// TestOperationLifecycleBatchAbandonedItems asserts the events of items the
+// batch abandons on early completion: each dispatches its start and no end,
+// because it has no outcome. The batch end follows every event of the
+// abandoned items' steps, because the batch waits for its workers to
+// unwind. The abandoned branches spin on steps until the abandon signal
 // unwinds them, so they never succeed; MinSuccessful=1 is met by the
 // immediate branch on every run.
 func TestOperationLifecycleBatchAbandonedItems(t *testing.T) {
@@ -214,38 +215,15 @@ func TestOperationLifecycleBatchAbandonedItems(t *testing.T) {
 
 	items := batchItemEvents(evs, "1")
 	assertSequence(t, items["item-0"], "start:item-0:STARTED:false", "end:item-0:SUCCEEDED:false")
-	var abandoned []opEvent
 	for _, name := range []string{"item-1", "item-2"} {
-		assertSequence(t, items[name], "start:"+name+":STARTED:false", "end:"+name+":STARTED:false")
-		end := items[name][1]
-		assertLiveTimestamps(t, end)
-		if end.info.Error != nil || end.info.Result != "" {
-			t.Errorf("%s abandoned end: Error = %v Result = %q, want nil and empty", name, end.info.Error, end.info.Result)
-		}
-		abandoned = append(abandoned, end)
+		assertSequence(t, items[name], "start:"+name+":STARTED:false")
 	}
-	// Abandoned ends are dispatched on the coordinator after the workers
-	// drained, in index order, and before the batch end.
 	batch := eventsForName(evs, "batch")
 	assertSequence(t, batch, "start:batch:STARTED:false", "end:batch:SUCCEEDED:false")
-	assertEventsOrdered(t, evs, abandoned[0], abandoned[1], batch[1])
-	// Every event of the spinning steps precedes the abandoned ends: the
-	// items dispatch their end only once their workers have unwound.
-	lastSpin := -1
-	for i, ev := range evs {
-		if ev.info.Name == "spin" {
-			lastSpin = i
-		}
-	}
-	firstAbandoned := len(evs)
-	for i, ev := range evs {
-		if ev.hook == "end" && ev.info.Status == PluginOperationStarted {
-			firstAbandoned = i
-			break
-		}
-	}
-	if lastSpin > firstAbandoned {
-		t.Errorf("a spin step event at %d follows the first abandoned end at %d", lastSpin, firstAbandoned)
+	// The batch end is the last event: the batch dispatches it only once
+	// the workers of the abandoned items have unwound.
+	if last := evs[len(evs)-1]; last.hook != "end" || last.info.Name != "batch" {
+		t.Errorf("last event = %s:%s, want the batch end", last.hook, last.info.Name)
 	}
 }
 

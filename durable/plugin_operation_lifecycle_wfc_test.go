@@ -106,8 +106,11 @@ func wfcOp(status string, details *wireStepDetails) wireOperation {
 //
 // Invocation 1 runs attempt 1: the operation start is dispatched once,
 // before the attempt hooks, then the invocation suspends with no end.
-// Invocations 2 and 3 run attempts 2 and 3 with no operation start;
-// attempt 3 satisfies the condition and the end reports SUCCEEDED with the
+// Invocations 2 and 3 run attempts 2 and 3. Each dispatches a replayed
+// start with status STARTED and its attempt number, before the attempt
+// hooks. Invocation 2 finds the checkpoint STARTED and invocation 3 finds
+// it READY, so the start reports STARTED whatever the checkpointed status.
+// Attempt 3 satisfies the condition and the end reports SUCCEEDED with the
 // final attempt count and state. Invocation 4 replays the terminal
 // checkpoint with no hook, because invocation 3 dispatched the end.
 // Invocation 5 lists the operation as updated, so it dispatches one end
@@ -140,14 +143,15 @@ func TestOperationLifecycleWaitForConditionMultiInvocation(t *testing.T) {
 		return []wireOperation{lifecycleExecOp(), wfcOp("STARTED", &wireStepDetails{Attempt: attempt, Result: result})}
 	}
 	events, ops, _ = invoke("tok2", state(1, "1"), invocationPending)
-	assertStrings(t, events, "astart:2:true", "aend:2:SUCCEEDED")
-	if len(ops) != 0 {
-		t.Fatalf("invocation 2 dispatched operation events %v, want none", summarize(ops))
-	}
+	assertStrings(t, events, "start:STARTED:2:true", "astart:2:true", "aend:2:SUCCEEDED")
+	assertIdentity(t, ops[0], hashID("1"), "poll", string(OperationTypeStep), OperationSubTypeWaitForCondition, "")
+	assertReplayedTimestamps(t, ops[0], false)
 
-	events, ops, aends := invoke("tok3", state(2, "2"), invocationSucceeded)
-	assertStrings(t, events, "astart:3:true", "aend:3:SUCCEEDED", "end:SUCCEEDED:3:false")
-	end := ops[0]
+	ready := []wireOperation{lifecycleExecOp(), wfcOp("READY", &wireStepDetails{Attempt: 2, Result: "2"})}
+	events, ops, aends := invoke("tok3", ready, invocationSucceeded)
+	assertStrings(t, events, "start:STARTED:3:true", "astart:3:true", "aend:3:SUCCEEDED", "end:SUCCEEDED:3:false")
+	assertReplayedTimestamps(t, ops[0], false)
+	end := ops[1]
 	assertIdentity(t, end, hashID("1"), "poll", string(OperationTypeStep), OperationSubTypeWaitForCondition, "")
 	if end.info.Result != "3" || end.info.Error != nil {
 		t.Errorf("end Result = %q Error = %v, want %q and nil", end.info.Result, end.info.Error, "3")
@@ -195,8 +199,7 @@ func TestOperationLifecycleWaitForConditionReplayedPending(t *testing.T) {
 
 // TestOperationLifecycleWaitForConditionReenteredStart asserts that an
 // invocation which finds the START checkpointed with no completed attempt
-// runs attempt 1 and dispatches a replayed start with the checkpointed
-// status: the operation is still at its first attempt.
+// runs attempt 1 and dispatches a replayed start with status STARTED.
 func TestOperationLifecycleWaitForConditionReenteredStart(t *testing.T) {
 	rec := &wfcRecorder{}
 	handler := pollingHandler(rec.plugin())

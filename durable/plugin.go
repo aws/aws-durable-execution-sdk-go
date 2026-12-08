@@ -223,7 +223,13 @@ type Plugin struct {
 	// operation dispatches at most one start per invocation. An
 	// operation that runs live reports [PluginOperationStarted] with
 	// IsReplay false. An operation that is re-entered before it settled
-	// reports its checkpointed status with IsReplay true. An operation
+	// reports its checkpointed status with IsReplay true. A [Step] and a
+	// [WaitForCondition] are the exception: an invocation that re-enters
+	// one runs a new attempt, so the start reports
+	// [PluginOperationStarted] whatever the checkpointed status. A
+	// re-entered WaitForCondition reports IsReplay true. A re-entered
+	// Step reports whether the enclosing context was replaying when it
+	// reached the step. An operation
 	// replayed from a terminal checkpoint dispatches no start, because
 	// the invocation that started it dispatched the start. A Step whose
 	// retry is scheduled and not yet due dispatches no hook until the
@@ -240,7 +246,10 @@ type Plugin struct {
 	// terminal status: Succeeded, Failed, TimedOut, Stopped, or
 	// Cancelled. Each operation dispatches at most one end per
 	// invocation, after OnOperationAttemptEnd of its final attempt and,
-	// for a context operation, after its body has returned.
+	// for a context operation, after its body has returned. A [Map] or
+	// [Parallel] item that the batch abandons on early completion has no
+	// terminal status, so it dispatches no end. A plugin reads such an
+	// item, still Started, from [InvocationEndHookInfo].Operations.
 	//
 	// One rule decides which invocation dispatches the end. It applies
 	// to every operation type. An invocation dispatches the end of an

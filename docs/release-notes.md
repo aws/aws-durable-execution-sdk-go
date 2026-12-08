@@ -21,6 +21,41 @@ modes.
 Returning the error of a suspending operation is still the correct use. See
 "Error Propagation" in the package documentation.
 
+### Changed: an abandoned Map or Parallel item dispatches no end
+
+The plugin API is experimental, and this is a change to the hooks of a
+`Map` or `Parallel` that completes early.
+
+A batch that meets its completion config returns while some items still
+run. The batch abandons those items. An abandoned item has no terminal
+checkpoint.
+
+Before, the invocation that abandoned an item dispatched `OnOperationEnd`
+for it with status `PluginOperationStarted`. So a plugin received an end
+whose status was not terminal.
+
+Now an abandoned item dispatches no end, in the invocation that abandons it
+and in every later one. Every `OnOperationEnd` reports a terminal status. A
+plugin reads an abandoned item, still Started, from
+`InvocationEndHookInfo.Operations`.
+
+### Changed: `WaitForCondition` dispatches a start in every invocation that runs a check
+
+The plugin API is experimental, and this is a change to its hooks.
+
+A `WaitForCondition` that is not yet met suspends the invocation. A later
+invocation runs the next check.
+
+Before, only the invocation that ran the first check dispatched
+`OnOperationStart`. A later invocation dispatched `OnOperationAttemptStart`
+and `OnOperationAttemptEnd` for its check, and no operation start.
+
+Now every invocation that runs a check dispatches `OnOperationStart` once,
+before the attempt start. The start reports `PluginOperationStarted`. Its
+`Attempt` is the number of the check the invocation runs first. `IsReplay`
+is true when the operation already has a checkpoint. A `Step` re-entered
+for a retry already behaved this way.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It
@@ -188,7 +223,8 @@ outcome is new in three cases:
 A later invocation that replays the operation dispatches no start. It
 dispatches no end either, unless it lists the operation in
 `UpdatedOperations` again. An abandoned `Map` or `Parallel` item dispatches
-no end on replay.
+no end in any invocation; see "an abandoned Map or Parallel item dispatches
+no end" above.
 
 An end can repeat when an invocation fails and is retried. The retry can
 list in `UpdatedOperations` an operation whose end the failed invocation
