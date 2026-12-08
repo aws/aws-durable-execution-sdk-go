@@ -652,7 +652,7 @@ type OperationHookInfo struct {
 	// the end time that the operation's terminal checkpoint holds. It is
 	// the current time when this invocation recorded the outcome and
 	// cannot read the checkpoint's times: a [Step] under
-	// [AtLeastOnceAsync], whose outcome the SDK does not wait for, or a
+	// [AtLeastOnceAsync], whose SUCCEED the SDK does not wait for, or a
 	// checkpoint response that omits them. It is also the current time
 	// for an operation that writes no checkpoint. On
 	// OnOperationAttemptEnd it is when the attempt body

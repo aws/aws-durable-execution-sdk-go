@@ -101,9 +101,9 @@ the end can differ from it.
 
 Two ends still report the current time as `EndTimestamp` and the
 `StartTimestamp` of their start. One is the end of a step under
-`AtLeastOnceAsync`, because the SDK does not wait for that step's outcome
-to be recorded. The other is an end whose checkpoint response omits the
-step's times.
+`AtLeastOnceAsync`, succeeded or failed, because the SDK does not wait for
+that step's SUCCEED to be recorded. The other is an end whose checkpoint
+response omits the step's times.
 
 `EndTimestamp` on the attempt hooks is unchanged.
 

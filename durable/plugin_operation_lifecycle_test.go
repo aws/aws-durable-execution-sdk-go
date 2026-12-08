@@ -999,8 +999,8 @@ func (c stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Ch
 //
 // Otherwise the end reports the SDK's clock as EndTimestamp and the
 // StartTimestamp of the start. The cases are a record with no start time
-// and an AtLeastOnceAsync step, whose SUCCEED the invocation does not wait
-// for.
+// and an AtLeastOnceAsync step that succeeds or fails. The invocation does
+// not wait for the SUCCEED of such a step.
 func TestOperationLifecycleStepEndTimes(t *testing.T) {
 	interrupted := wireOperation{
 		Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: "Step", Name: "work",
@@ -1053,12 +1053,20 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			status: invocationSucceeded,
 		},
 		{
-			name:   "AtLeastOnceAsync",
+			name:   "succeeded under AtLeastOnceAsync",
 			body:   succeed,
 			opts:   []StepOption{WithSemantics(AtLeastOnceAsync)},
 			ops:    []wireOperation{lifecycleExecOp()},
 			want:   []string{"start:work:STARTED:false", "end:work:SUCCEEDED:false"},
 			status: invocationSucceeded,
+		},
+		{
+			name:   "failed under AtLeastOnceAsync",
+			body:   func(StepContext) (string, error) { return "", errors.New("boom") },
+			opts:   []StepOption{WithSemantics(AtLeastOnceAsync), WithRetry(NoRetry())},
+			ops:    []wireOperation{lifecycleExecOp()},
+			want:   []string{"start:work:STARTED:false", "end:work:FAILED:false"},
+			status: invocationFailed,
 		},
 	}
 	for _, tt := range tests {
@@ -1070,6 +1078,7 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 
 			before := time.Now()
 			resp, err := handler(makePluginContext(), makePluginPayload(t, "arn:test:lifecycle", "tok1", tt.ops))
+			after := time.Now()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1090,8 +1099,8 @@ func TestOperationLifecycleStepEndTimes(t *testing.T) {
 			if !end.StartTimestamp.Equal(start.StartTimestamp) {
 				t.Errorf("end StartTimestamp = %v, want the start's %v", end.StartTimestamp, start.StartTimestamp)
 			}
-			if end.EndTimestamp.Before(before) {
-				t.Errorf("end EndTimestamp = %v, want the SDK's clock, at or after %v", end.EndTimestamp, before)
+			if end.EndTimestamp.Before(before) || end.EndTimestamp.After(after) {
+				t.Errorf("end EndTimestamp = %v, want the SDK's clock, from %v to %v", end.EndTimestamp, before, after)
 			}
 		})
 	}
