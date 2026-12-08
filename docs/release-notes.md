@@ -85,6 +85,19 @@ A step with no checkpoint still reports `IsReplay` false and the current
 time. The `IsReplay` of the end is unchanged. `StartTimestamp` on the
 attempt hooks is still when the attempt began.
 
+### Changed: the end of a `Step` reports its checkpointed end time
+
+The plugin API is experimental, and this is a change to its hooks.
+
+Before, the `OnOperationEnd` of a `Step` whose outcome the invocation
+recorded reported the current time as `EndTimestamp`.
+
+Now that end reports the end time that the step's terminal checkpoint
+holds. It reports the current time when the checkpoint holds none, for
+example under `AtLeastOnceAsync` while the outcome is not yet recorded.
+
+`EndTimestamp` on the attempt hooks is unchanged.
+
 ### Documented: a hook can fire after `OnInvocationEnd`
 
 The plugin API is experimental. This entry corrects its documentation and

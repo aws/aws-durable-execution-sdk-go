@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // opEvent is one recorded operation lifecycle hook call.
@@ -944,5 +946,105 @@ func TestOperationLifecycleStepReenteredInLiveContext(t *testing.T) {
 		if !ev.info.StartTimestamp.Equal(lifecycleStart) {
 			t.Errorf("%s StartTimestamp = %v, want the checkpointed %v", ev.hook, ev.info.StartTimestamp, lifecycleStart)
 		}
+	}
+}
+
+// stepEndTimeClient is a fake ExecutionClient. Its response to the SUCCEED
+// or FAIL of a step carries the step's terminal record with lifecycleEnd
+// as its end time.
+type stepEndTimeClient struct{}
+
+func (stepEndTimeClient) GetExecutionState(context.Context, GetExecutionStateInput) (GetExecutionStateOutput, error) {
+	return GetExecutionStateOutput{}, nil
+}
+
+func (stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (CheckpointOutput, error) {
+	out := CheckpointOutput{CheckpointToken: in.CheckpointToken}
+	for _, u := range in.Updates {
+		if u.Type != OperationTypeStep {
+			continue
+		}
+		var status OperationStatus
+		switch u.Action {
+		case OperationActionSucceed:
+			status = OperationStatusSucceeded
+		case OperationActionFail:
+			status = OperationStatusFailed
+		default:
+			continue
+		}
+		out.NewExecutionState = append(out.NewExecutionState, Operation{
+			Id: u.Id, Type: u.Type, SubType: u.SubType, Name: u.Name, ParentId: u.ParentId,
+			Status:         status,
+			StartTimestamp: aws.Time(lifecycleStart),
+			EndTimestamp:   aws.Time(lifecycleEnd),
+			StepDetails:    &StepDetails{Attempt: 1, Result: u.Payload, Error: u.Error},
+		})
+	}
+	return out, nil
+}
+
+// TestOperationLifecycleStepEndReportsCheckpointedEndTime asserts that the
+// end of a step whose outcome this invocation records reports the end time
+// of the step's terminal record. The checkpoint response carries that
+// record. The cases are a step that succeeds, a step that fails with no
+// retry, and an AtMostOnce step whose previous attempt was interrupted.
+func TestOperationLifecycleStepEndReportsCheckpointedEndTime(t *testing.T) {
+	interrupted := wireOperation{
+		Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: "Step", Name: "work",
+		StepDetails:    &wireStepDetails{Attempt: 0},
+		StartTimestamp: flexTimestamp{Time: lifecycleStart, Valid: true},
+	}
+	tests := []struct {
+		name   string
+		body   func(StepContext) (string, error)
+		opts   []StepOption
+		ops    []wireOperation
+		want   []string
+		status string
+	}{
+		{
+			name:   "succeeded",
+			body:   func(StepContext) (string, error) { return "done", nil },
+			ops:    []wireOperation{lifecycleExecOp()},
+			want:   []string{"start:work:STARTED:false", "end:work:SUCCEEDED:false"},
+			status: invocationSucceeded,
+		},
+		{
+			name:   "failed",
+			body:   func(StepContext) (string, error) { return "", errors.New("boom") },
+			opts:   []StepOption{WithRetry(NoRetry())},
+			ops:    []wireOperation{lifecycleExecOp()},
+			want:   []string{"start:work:STARTED:false", "end:work:FAILED:false"},
+			status: invocationFailed,
+		},
+		{
+			name:   "interrupted under AtMostOnce",
+			body:   func(StepContext) (string, error) { return "", nil },
+			opts:   []StepOption{WithSemantics(AtMostOnce), WithRetry(NoRetry())},
+			ops:    []wireOperation{lifecycleExecOp(), interrupted},
+			want:   []string{"start:work:STARTED:true", "end:work:FAILED:false"},
+			status: invocationFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &opRecorder{}
+			handler := Wrap(func(ctx Context, _ string) (string, error) {
+				return Step(ctx, "work", tt.body, tt.opts...)
+			}, withTestPlugins(rec.plugin()), withLambdaAPI(stepEndTimeClient{}))
+
+			resp, err := handler(makePluginContext(), makePluginPayload(t, "arn:test:lifecycle", "tok1", tt.ops))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPluginResponseStatus(t, resp, tt.status)
+
+			evs := rec.take()
+			assertSequence(t, evs, tt.want...)
+			if !evs[1].info.EndTimestamp.Equal(lifecycleEnd) {
+				t.Errorf("end EndTimestamp = %v, want the checkpointed %v", evs[1].info.EndTimestamp, lifecycleEnd)
+			}
+		})
 	}
 }

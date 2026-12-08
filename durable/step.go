@@ -422,7 +422,7 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 					result, err := settleStepFailure[O](ec, id, name, options, &StepInterruptedError{Name: name}, nil, attempt, false)
 					if !errors.Is(err, errRetryScheduled) {
 						if err != nil && !errors.Is(err, errSuspendExecution) {
-							liveInfo.EndTimestamp = time.Now()
+							liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
 							liveInfo.Error = err
 							dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 						}
@@ -484,10 +484,13 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 
 		// OnOperationEnd for live execution. The outcome was recorded by
 		// this invocation, so the end is live even when the step was
-		// re-entered from STARTED, READY, or PENDING.
+		// re-entered from STARTED, READY, or PENDING. The end reports the
+		// end time of the step's terminal record. The record has none while
+		// its terminal checkpoint is still queued or when the response
+		// omitted the record, and the end then reports the current time.
 		liveInfo.IsReplay = false
 		if err == nil {
-			liveInfo.EndTimestamp = time.Now()
+			liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
 			// The SUCCEED checkpoint has returned, and its response merged the
 			// step record into the state. So the record holds the
 			// checkpointed result, which the end reports as the replayed
@@ -500,7 +503,7 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 			}
 			dispatchOperationEnd(ec, liveInfo, PluginOperationSucceeded)
 		} else if !errors.Is(err, errSuspendExecution) {
-			liveInfo.EndTimestamp = time.Now()
+			liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
 			liveInfo.Error = err
 			dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 		}

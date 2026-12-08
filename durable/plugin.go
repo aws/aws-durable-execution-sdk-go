@@ -646,7 +646,9 @@ type OperationHookInfo struct {
 	StartTimestamp time.Time
 
 	// EndTimestamp is when this operation reached a terminal state. Set on
-	// OnOperationEnd; zero on OnOperationStart. On OnOperationAttemptEnd it
+	// OnOperationEnd; zero on OnOperationStart. For a [Step] it is the end
+	// time that the step's terminal checkpoint holds, or the current time
+	// when the checkpoint holds none. On OnOperationAttemptEnd it
 	// is when the attempt body and the WrapOperationAttemptFn hooks around
 	// it returned, for every outcome, read from the SDK's clock. Zero on
 	// OnOperationAttemptStart.
