@@ -27,17 +27,21 @@ The plugin API is experimental, and this is a change to the hooks of a
 `Map` or `Parallel` that completes early.
 
 A batch that meets its completion config returns while some items still
-run. The batch abandons those items. An abandoned item has no terminal
-checkpoint.
+run. The batch abandons those items. An item abandoned before it records an
+outcome has no terminal checkpoint.
 
 Before, the invocation that abandoned an item dispatched `OnOperationEnd`
 for it with status `PluginOperationStarted`. So a plugin received an end
 whose status was not terminal.
 
-Now an abandoned item dispatches no end, in the invocation that abandons it
-and in every later one. Every `OnOperationEnd` reports a terminal status. A
-plugin reads an abandoned item, still Started, from
+Now an abandoned item that recorded no outcome dispatches no end, in the
+invocation that abandons it and in every later one. Every `OnOperationEnd`
+reports a terminal status. A plugin reads such an item, still Started, from
 `InvocationEndHookInfo.Operations`.
+
+An item can record its outcome while the batch completes. That item
+dispatches its end with the terminal status, as it did before. The batch
+result reports it Started.
 
 ### Changed: `WaitForCondition` dispatches a start in every invocation that runs a check
 

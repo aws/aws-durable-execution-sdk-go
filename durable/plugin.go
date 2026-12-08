@@ -247,9 +247,12 @@ type Plugin struct {
 	// Cancelled. Each operation dispatches at most one end per
 	// invocation, after OnOperationAttemptEnd of its final attempt and,
 	// for a context operation, after its body has returned. A [Map] or
-	// [Parallel] item that the batch abandons on early completion has no
-	// terminal status, so it dispatches no end. A plugin reads such an
-	// item, still Started, from [InvocationEndHookInfo].Operations.
+	// [Parallel] item that the batch abandons on early completion before
+	// the item records an outcome has no terminal status, so it
+	// dispatches no end. A plugin reads such an item, still Started, from
+	// [InvocationEndHookInfo].Operations. An item that records its
+	// outcome while the batch completes dispatches its end with that
+	// terminal status, and the batch result reports it Started.
 	//
 	// One rule decides which invocation dispatches the end. It applies
 	// to every operation type. An invocation dispatches the end of an
@@ -1122,10 +1125,12 @@ func (c *execContext) operationHookInfo(id, name, opType, subType string, isRepl
 //
 // Each operation dispatches at most one start per invocation. A live
 // operation reports PluginOperationStarted. An operation replayed before it
-// has settled reports its checkpointed status, so a plugin can tell a
-// replayed start from a live one by info.IsReplay and by the status. Each
-// operation decides whether a terminal replay also dispatches a start; see
-// the operation's own documentation.
+// has settled reports its checkpointed status. A Step and a
+// WaitForCondition are the exception: the invocation runs a new attempt, so
+// the caller passes PluginOperationStarted. OnOperationStart on Plugin
+// documents IsReplay of each start. Each operation decides whether a
+// terminal replay also dispatches a start; see the operation's own
+// documentation.
 func dispatchOperationStart(ec *execContext, info OperationHookInfo, status PluginOperationStatus) {
 	dispatchOperationStartTo(ec.operationHooks(), ec, info, status)
 }

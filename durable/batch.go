@@ -1489,8 +1489,8 @@ func runPreClaimedBatchItem[O any](
 	// checkpoint must stay STARTED too: a SUCCEEDED or FAILED child record
 	// would disagree with the batch result the parent checkpoint stores.
 	// Unwind the worker the way an abandoned operation does, without a
-	// checkpoint. The coordinator treats this outcome as abandoned and
-	// dispatches the item's end once every worker has drained.
+	// checkpoint. The coordinator treats this outcome as abandoned. The
+	// item has no outcome, so it dispatches no end.
 	if abandon.abandoned() {
 		return BatchItem[O]{}, errSuspendExecution
 	}
@@ -2579,9 +2579,11 @@ func batchChildUpdate(ec *execContext, childID, childName, childSubType, parentI
 // body, once its START is queued, and SUCCEEDED or FAILED
 // after its terminal checkpoint. An item re-entered while its checkpoint
 // is still STARTED dispatches a replayed start with that status. An item
-// the batch abandoned on early completion has no terminal checkpoint, so it
-// dispatches no end, in the invocation that abandoned it or on replay. An
-// item replayed from a terminal checkpoint dispatches no start. It
+// the batch abandoned on early completion before it recorded an outcome has
+// no terminal checkpoint, so it dispatches no end, in the invocation that
+// abandoned it or on replay. An item can record its outcome while the batch
+// completes. Its worker then dispatches the end with that terminal status,
+// and the batch result still reports the item STARTED. An item replayed from a terminal checkpoint dispatches no start. It
 // dispatches its end only when the invocation is the first to observe the
 // outcome, as a batch does. A batch replayed from its stored aggregate
 // result does not visit its items, so they dispatch nothing.
