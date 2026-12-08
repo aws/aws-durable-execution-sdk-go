@@ -63,6 +63,20 @@ A `Step` re-entered for a retry already dispatched a start with status
 `PluginOperationStarted`. Its `IsReplay` is unchanged: it reports whether
 the enclosing context was replaying when it reached the step.
 
+### Documented: a hook can fire after `OnInvocationEnd`
+
+The plugin API is experimental. This entry corrects its documentation and
+changes no behavior.
+
+The `Plugin` documentation said `OnInvocationEnd` fires last. The SDK does
+not wait for a goroutine that the handler started and did not await, such
+as the body of `Go`. A hook that such a goroutine reaches after
+`OnInvocationEnd` is still called. The documentation now says so.
+
+The hooks of every operation the handler awaited still return before
+`OnInvocationEnd` fires. A plugin that sends its records in
+`OnInvocationEnd` must expect a hook call after it.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It

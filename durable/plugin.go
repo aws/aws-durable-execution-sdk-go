@@ -74,9 +74,12 @@ import (
 // WrapInvocation around the handler. The operation-level hooks fire inside
 // the handler as the operations run. OnOperationChange fires while the
 // handler runs, once for each checkpoint response that changes the status
-// of at least one operation. OnInvocationEnd fires last, once the
-// invocation's outcome is decided and recorded and every queued
-// OnOperationChange report is dispatched. Exactly one OnInvocationStart and
+// of at least one operation. OnInvocationEnd fires once the invocation's
+// outcome is decided and recorded and every queued OnOperationChange
+// report is dispatched. A hook can fire after it. The SDK does not wait
+// for a goroutine that the handler started and did not await, such as the
+// body of [Go]. A hook that such a goroutine reaches after OnInvocationEnd
+// is still called. Exactly one OnInvocationStart and
 // exactly one OnInvocationEnd fire per invocation. Every operation-level hook receives an
 // [OperationHookInfo] whose IsReplay reports whether the operation is
 // replayed from a checkpoint; each hook's documentation states when it
@@ -206,9 +209,10 @@ type Plugin struct {
 	// finished, Pending when the invocation suspended on an operation that
 	// completes later, and Retrying when the invocation returned an error
 	// to Lambda and the service will invoke the execution again. See the
-	// [PluginInvocationStatus] constants. It is the last hook of the
-	// invocation: WrapInvocation and the hooks of every operation the
-	// handler awaited have returned before it fires. On Succeeded it
+	// [PluginInvocationStatus] constants. WrapInvocation and the hooks of
+	// every operation the handler awaited have returned before it fires.
+	// A hook of an operation the handler did not await can fire after it;
+	// see the order paragraph of [Plugin]. On Succeeded it
 	// fires only after the result has been recorded, so a plugin never
 	// reports a success the execution has not committed. It fires on
 	// every invocation, whether the handler completed, suspended, or
