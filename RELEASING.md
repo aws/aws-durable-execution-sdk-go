@@ -62,18 +62,19 @@ users off a broken version, add a
 to the module's `go.mod` in the next release.
 
 Before a minor or patch release of the SDK, check for incompatible API
-changes. `gorelease` lists the API differences from a released version.
-It needs Go 1.26 or later.
+changes. `gorelease` lists the API differences from a released version,
+which is its base. Use the latest SDK release as the base, for example
+`v1.0.0`. It needs Go 1.26 or later.
 
 ```console
 go run golang.org/x/exp/cmd/gorelease@latest -base=v1.0.0
 ```
 
 `gorelease` reports a change to an experimental API as incompatible. The
-compatibility promise allows such a change in a minor release. The plugin
-API was experimental in v1.0.0. So a difference in it from v1.0.0 is
-allowed in the release that makes it stable. Any other incompatible change
-needs a new major version.
+compatibility promise allows such a change in a minor release. An API that
+is experimental in the base may differ from the base, including in the
+release that makes the API stable. Any other incompatible change needs a
+new major version.
 
 ## Releasing the SDK
 
