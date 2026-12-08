@@ -57,8 +57,11 @@ and `OnOperationAttemptEnd` for its check, and no operation start.
 Now every invocation that runs a check dispatches `OnOperationStart` once,
 before the attempt start. The start reports `PluginOperationStarted`. Its
 `Attempt` is the number of the check the invocation runs first. `IsReplay`
-is true when the operation already has a checkpoint. A `Step` re-entered
-for a retry already behaved this way.
+is true when the operation already has a checkpoint.
+
+A `Step` re-entered for a retry already dispatched a start with status
+`PluginOperationStarted`. Its `IsReplay` is unchanged: it reports whether
+the enclosing context was replaying when it reached the step.
 
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
