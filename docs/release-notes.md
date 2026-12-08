@@ -93,14 +93,17 @@ Before, the `OnOperationEnd` of a `Step` whose outcome the invocation
 recorded reported the current time as `EndTimestamp`.
 
 Now that end reports the end time that the step's terminal checkpoint
-holds. It reports the current time when the checkpoint holds none, for
-example under `AtLeastOnceAsync` while the outcome is not yet recorded.
+holds. It also reports the start time that the checkpoint holds as
+`StartTimestamp`. So the two times of the end come from the checkpoint.
+For a step with no checkpoint before this invocation, the
+`OnOperationStart` reported the current time, so the `StartTimestamp` of
+the end can differ from it.
 
-When that end reports the checkpointed end time, it also reports the start
-time that the terminal checkpoint holds as `StartTimestamp`. So the two
-times of the end come from the checkpoint. For a step with no checkpoint
-before this invocation, the `OnOperationStart` reported the current time,
-so the `StartTimestamp` of the end can differ from it.
+Two ends still report the current time as `EndTimestamp` and the
+`StartTimestamp` of their start. One is the end of a step under
+`AtLeastOnceAsync`, because the SDK does not wait for that step's outcome
+to be recorded. The other is an end whose checkpoint response omits the
+step's times.
 
 `EndTimestamp` on the attempt hooks is unchanged.
 

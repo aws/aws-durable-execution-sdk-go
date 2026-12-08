@@ -488,15 +488,18 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 		// for the times the end reports.
 		liveInfo.IsReplay = false
 		if err == nil {
-			setStepEndTimes(&liveInfo, ec.state.get(id))
 			// The SUCCEED checkpoint has returned, and its response merged the
 			// step record into the state. So the record holds the
-			// checkpointed result, which the end reports as the replayed
-			// end does. Under AtLeastOnceAsync the SUCCEED may still be
-			// queued, so the end reports the payload it carries.
+			// checkpointed times and result, which the end reports as the
+			// replayed end does. Under AtLeastOnceAsync the SUCCEED may
+			// still be queued, and the record then holds neither. Whether
+			// it does depends on timing. So that end always reports the
+			// current time and the payload the SUCCEED carries.
 			if options.semantics == AtLeastOnceAsync {
+				liveInfo.EndTimestamp = time.Now()
 				liveInfo.Result = payload
 			} else {
+				setStepEndTimes(&liveInfo, ec.state.get(id))
 				liveInfo.Result = ec.state.get(id).operationResult()
 			}
 			dispatchOperationEnd(ec, liveInfo, PluginOperationSucceeded)
@@ -512,26 +515,25 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 }
 
 // setStepEndTimes sets the times on info, the end of a step whose outcome
-// this invocation recorded. op is the step's record after that checkpoint.
+// this invocation recorded and waited for. op is the step's record after
+// that checkpoint.
 //
-// When op holds an end time, the end reports it, and reports the start
-// time op holds in place of the start's. The start of a step with no
-// checkpoint reported the SDK's clock, and op's times come from the
-// checkpoint. Reporting both from op keeps one clock behind the two
-// times, so their difference is the duration the checkpoint records.
+// When op holds a start time and an end time, the end reports both. The
+// start of a step with no checkpoint reported the SDK's clock, and op's
+// times come from the checkpoint. Reporting both from op keeps one clock
+// behind the two times, so their difference is the duration the
+// checkpoint records.
 //
-// op holds no end time while the terminal checkpoint is still queued or
-// when the response omitted the record. The end then reports the current
-// time and keeps the start's StartTimestamp.
+// op lacks a time when the response omitted the record or one of its
+// timestamps. The end then reports the current time and keeps the
+// start's StartTimestamp.
 func setStepEndTimes(info *OperationHookInfo, op *operation) {
-	if op == nil || op.endTimestamp.IsZero() {
+	if op == nil || op.startTimestamp.IsZero() || op.endTimestamp.IsZero() {
 		info.EndTimestamp = time.Now()
 		return
 	}
+	info.StartTimestamp = op.startTimestamp
 	info.EndTimestamp = op.endTimestamp
-	if !op.startTimestamp.IsZero() {
-		info.StartTimestamp = op.startTimestamp
-	}
 }
 
 // stepReplayedInfo returns the end info of the replayed step id, whose
