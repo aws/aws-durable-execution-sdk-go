@@ -76,10 +76,12 @@ import (
 // handler runs, once for each checkpoint response that changes the status
 // of at least one operation. OnInvocationEnd fires once the invocation's
 // outcome is decided and recorded and every queued OnOperationChange
-// report is dispatched. A hook can fire after it. The SDK does not wait
-// for a goroutine that the handler started and did not await, such as the
-// body of [Go]. A hook that such a goroutine reaches after OnInvocationEnd
-// is still called. Exactly one OnInvocationStart and
+// report is dispatched. The handler can return while a goroutine that it
+// started and did not await is still running, such as the body of [Go].
+// The order between OnInvocationEnd and a hook that such a goroutine
+// reaches is unspecified. The SDK may call that hook before
+// OnInvocationEnd, call it after OnInvocationEnd, or not call it.
+// Exactly one OnInvocationStart and
 // exactly one OnInvocationEnd fire per invocation. Every operation-level hook receives an
 // [OperationHookInfo] whose IsReplay reports whether the operation is
 // replayed from a checkpoint; each hook's documentation states when it

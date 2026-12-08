@@ -68,14 +68,14 @@ the enclosing context was replaying when it reached the step.
 The plugin API is experimental. This entry corrects its documentation and
 changes no behavior.
 
-The `Plugin` documentation said `OnInvocationEnd` fires last. The SDK does
-not wait for a goroutine that the handler started and did not await, such
-as the body of `Go`. A hook that such a goroutine reaches after
-`OnInvocationEnd` is still called. The documentation now says so.
+The `Plugin` documentation said `OnInvocationEnd` fires last. The handler
+can return while a goroutine that it started and did not await is still
+running, such as the body of `Go`. A hook that such a goroutine reaches
+can be called after `OnInvocationEnd`. The documentation now says that
+this order is unspecified.
 
 The hooks of every operation the handler awaited still return before
-`OnInvocationEnd` fires. A plugin that sends its records in
-`OnInvocationEnd` must expect a hook call after it.
+`OnInvocationEnd` fires.
 
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
