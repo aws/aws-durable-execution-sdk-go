@@ -597,7 +597,7 @@ PUT _index_template/durable-execution-telemetry
         },
         "error": {
           "properties": {
-            "name": {
+            "type": {
               "type": "keyword"
             },
             "message": {
@@ -642,7 +642,7 @@ PUT _index_template/durable-execution-telemetry
             },
             "error": {
               "properties": {
-                "name": {
+                "type": {
                   "type": "keyword"
                 },
                 "message": {
