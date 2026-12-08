@@ -37,6 +37,7 @@ func TestOperationAfterInvocationEndRunsWithoutHooks(t *testing.T) {
 		t.Run(exit.name, func(t *testing.T) {
 			fake := &fakeLambda{}
 			log := &hookLog{}
+			entered := make(chan struct{})
 			release := make(chan struct{})
 			lateBodyRan := make(chan struct{})
 			branchDone := make(chan struct{})
@@ -61,12 +62,17 @@ func TestOperationAfterInvocationEndRunsWithoutHooks(t *testing.T) {
 			h := Wrap[string, string](func(ctx Context, _ string) (string, error) {
 				_ = Go(ctx, "orphan", func(c Context) (string, error) {
 					defer close(branchDone)
+					close(entered)
 					<-release
 					return RunInChildContext(c, "late", func(Context) (string, error) {
 						close(lateBodyRan)
 						return "late", nil
 					}, WithChildVirtual())
 				})
+				// The branch's own wrap hook has returned to its body
+				// by now. So it cannot start while OnInvocationEnd
+				// runs, and OnInvocationEnd is the last hook call.
+				<-entered
 				return exit.finish()
 			}, withLambdaAPI(fake), withTestPlugins(plugin))
 
@@ -181,9 +187,15 @@ func TestInvocationEndWaitIsBoundedByContext(t *testing.T) {
 	hookRunning := make(chan struct{})
 	releaseHook := make(chan struct{})
 	hookReturned := make(chan struct{})
+	// The hook closes hookReturned only when it ran. So the cleanup waits
+	// for it only then, and a test that failed before the hook ran ends.
 	defer func() {
 		close(releaseHook)
-		<-hookReturned
+		select {
+		case <-hookRunning:
+			<-hookReturned
+		default:
+		}
 	}()
 	invocationEnded := make(chan struct{})
 
@@ -250,9 +262,15 @@ func TestInvocationEndWaitStopsBeforeDeadline(t *testing.T) {
 	hookRunning := make(chan struct{})
 	releaseHook := make(chan struct{})
 	hookReturned := make(chan struct{})
+	// The hook closes hookReturned only when it ran. So the cleanup waits
+	// for it only then, and a test that failed before the hook ran ends.
 	defer func() {
 		close(releaseHook)
-		<-hookReturned
+		select {
+		case <-hookRunning:
+			<-hookReturned
+		default:
+		}
 	}()
 
 	// The wait is expected to last waitFor: the deadline is that long
@@ -402,16 +420,24 @@ func TestOperationChangeWaitStopsBeforeDeadline(t *testing.T) {
 // the deadline of its context, and returns its response.
 func TestInvocationReturnsBeforeDeadlineWhenInvocationEndBlocks(t *testing.T) {
 	fake := &fakeLambda{}
+	hookRunning := make(chan struct{})
 	releaseHook := make(chan struct{})
 	hookReturned := make(chan struct{})
+	// The hook closes hookReturned only when it ran. So the cleanup waits
+	// for it only then, and a test that failed before the hook ran ends.
 	defer func() {
 		close(releaseHook)
-		<-hookReturned
+		select {
+		case <-hookRunning:
+			<-hookReturned
+		default:
+		}
 	}()
 
 	plugin := Plugin{
 		OnInvocationEnd: func(context.Context, InvocationEndHookInfo) {
 			defer close(hookReturned)
+			close(hookRunning)
 			<-releaseHook
 		},
 	}
@@ -448,7 +474,11 @@ func TestInvocationReturnsBeforeDeadlineWhenInvocationEndBlocks(t *testing.T) {
 func TestDispatcherAfterInvocationEnd(t *testing.T) {
 	t.Run("notification is not called", func(t *testing.T) {
 		for _, plugins := range []int{1, 3} {
-			d := newPluginDispatcher(make([]Plugin, plugins))
+			registered := make([]Plugin, plugins)
+			for i := range registered {
+				registered[i].OnInvocationEnd = func(context.Context, InvocationEndHookInfo) {}
+			}
+			d := newPluginDispatcher(registered)
 			var mu sync.Mutex
 			var before, ends, after int
 			count := func(n *int) func(*Plugin) {

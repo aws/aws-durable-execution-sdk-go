@@ -1238,9 +1238,9 @@ func dispatchNotification(d *pluginDispatcher, call func(*Plugin)) {
 // function returns while OnInvocationEnd is still running, and the
 // invocation can still return its response.
 //
-// No-op when d is nil.
+// No-op when no plugin implements OnInvocationEnd, which includes a nil d.
 func dispatchInvocationEnd(d *pluginDispatcher, ctx context.Context, call func(*Plugin)) {
-	if d == nil {
+	if !d.hasInvocationEndHook() {
 		return
 	}
 	endCtx, cancel := withReserve(ctx, pluginEndReserve)
