@@ -79,13 +79,13 @@ reported a different start for the same step.
 Now that start reports `IsReplay` true whenever the step already has a
 checkpoint, as the start of a re-entered `WaitForCondition` does. The
 start and the end report the start time that the step's checkpoint holds
-as `StartTimestamp`, or the current time when the checkpoint holds none.
+as `StartTimestamp`.
 
-A step with no checkpoint still reports `IsReplay` false and the current
-time. The `IsReplay` of the end is unchanged. `StartTimestamp` on the
-attempt hooks is still when the attempt began.
+The start of a step with no checkpoint still reports `IsReplay` false and
+the current time. The `IsReplay` of the end is unchanged. `StartTimestamp`
+on the attempt hooks is still when the attempt began.
 
-### Changed: the end of a `Step` reports its checkpointed end time
+### Changed: the end of a `Step` reports its checkpointed times
 
 The plugin API is experimental, and this is a change to its hooks.
 
@@ -95,6 +95,12 @@ recorded reported the current time as `EndTimestamp`.
 Now that end reports the end time that the step's terminal checkpoint
 holds. It reports the current time when the checkpoint holds none, for
 example under `AtLeastOnceAsync` while the outcome is not yet recorded.
+
+When that end reports the checkpointed end time, it also reports the start
+time that the terminal checkpoint holds as `StartTimestamp`. So the two
+times of the end come from the checkpoint. For a step with no checkpoint
+before this invocation, the `OnOperationStart` reported the current time,
+so the `StartTimestamp` of the end can differ from it.
 
 `EndTimestamp` on the attempt hooks is unchanged.
 

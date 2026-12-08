@@ -985,9 +985,9 @@ func (stepEndTimeClient) Checkpoint(_ context.Context, in CheckpointInput) (Chec
 }
 
 // TestOperationLifecycleStepEndReportsCheckpointedEndTime asserts that the
-// end of a step whose outcome this invocation records reports the end time
-// of the step's terminal record. The checkpoint response carries that
-// record. The cases are a step that succeeds, a step that fails with no
+// end of a step whose outcome this invocation records reports the start
+// time and the end time of the step's terminal record. The checkpoint
+// response carries that record. The cases are a step that succeeds, a step that fails with no
 // retry, and an AtMostOnce step whose previous attempt was interrupted.
 func TestOperationLifecycleStepEndReportsCheckpointedEndTime(t *testing.T) {
 	interrupted := wireOperation{
@@ -1044,6 +1044,9 @@ func TestOperationLifecycleStepEndReportsCheckpointedEndTime(t *testing.T) {
 			assertSequence(t, evs, tt.want...)
 			if !evs[1].info.EndTimestamp.Equal(lifecycleEnd) {
 				t.Errorf("end EndTimestamp = %v, want the checkpointed %v", evs[1].info.EndTimestamp, lifecycleEnd)
+			}
+			if !evs[1].info.StartTimestamp.Equal(lifecycleStart) {
+				t.Errorf("end StartTimestamp = %v, want the checkpointed %v", evs[1].info.StartTimestamp, lifecycleStart)
 			}
 		})
 	}

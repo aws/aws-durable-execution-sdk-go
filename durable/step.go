@@ -422,7 +422,7 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 					result, err := settleStepFailure[O](ec, id, name, options, &StepInterruptedError{Name: name}, nil, attempt, false)
 					if !errors.Is(err, errRetryScheduled) {
 						if err != nil && !errors.Is(err, errSuspendExecution) {
-							liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
+							setStepEndTimes(&liveInfo, ec.state.get(id))
 							liveInfo.Error = err
 							dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 						}
@@ -484,13 +484,11 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 
 		// OnOperationEnd for live execution. The outcome was recorded by
 		// this invocation, so the end is live even when the step was
-		// re-entered from STARTED, READY, or PENDING. The end reports the
-		// end time of the step's terminal record. The record has none while
-		// its terminal checkpoint is still queued or when the response
-		// omitted the record, and the end then reports the current time.
+		// re-entered from STARTED, READY, or PENDING. See setStepEndTimes
+		// for the times the end reports.
 		liveInfo.IsReplay = false
 		if err == nil {
-			liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
+			setStepEndTimes(&liveInfo, ec.state.get(id))
 			// The SUCCEED checkpoint has returned, and its response merged the
 			// step record into the state. So the record holds the
 			// checkpointed result, which the end reports as the replayed
@@ -503,13 +501,36 @@ func runStep[O any](ec *execContext, id, name string, fn func(StepContext) (O, e
 			}
 			dispatchOperationEnd(ec, liveInfo, PluginOperationSucceeded)
 		} else if !errors.Is(err, errSuspendExecution) {
-			liveInfo.EndTimestamp = checkpointedEndTime(ec.state.get(id))
+			setStepEndTimes(&liveInfo, ec.state.get(id))
 			liveInfo.Error = err
 			dispatchOperationEnd(ec, liveInfo, PluginOperationFailed)
 		}
 		// If errSuspendExecution: the invocation ended under the step, no
 		// OnOperationEnd.
 		return result, err
+	}
+}
+
+// setStepEndTimes sets the times on info, the end of a step whose outcome
+// this invocation recorded. op is the step's record after that checkpoint.
+//
+// When op holds an end time, the end reports it, and reports the start
+// time op holds in place of the start's. The start of a step with no
+// checkpoint reported the SDK's clock, and op's times come from the
+// checkpoint. Reporting both from op keeps one clock behind the two
+// times, so their difference is the duration the checkpoint records.
+//
+// op holds no end time while the terminal checkpoint is still queued or
+// when the response omitted the record. The end then reports the current
+// time and keeps the start's StartTimestamp.
+func setStepEndTimes(info *OperationHookInfo, op *operation) {
+	if op == nil || op.endTimestamp.IsZero() {
+		info.EndTimestamp = time.Now()
+		return
+	}
+	info.EndTimestamp = op.endTimestamp
+	if !op.startTimestamp.IsZero() {
+		info.StartTimestamp = op.startTimestamp
 	}
 }
 
