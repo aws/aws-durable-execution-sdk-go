@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,64 @@ const DefaultMaxRecordSizeBytesElastic = 10 * 1024 * 1024
 // elasticErrorBodyLimit is the most response-body bytes an error message
 // includes.
 const elasticErrorBodyLimit = 500
+
+// redactedSecret replaces configured credential values in String, GoString
+// and JSON output.
+const redactedSecret = "[REDACTED]"
+
+// elasticExporterSafe is the credential-free view of ElasticExporter used
+// by String, GoString and MarshalJSON. Credential fields hold redactedSecret
+// when set and stay empty otherwise, so fmt and encoding/json never see the
+// original values. It deliberately has no methods, which keeps formatting
+// from recursing back into ElasticExporter.
+type elasticExporterSafe struct {
+	Endpoint     string `json:"endpoint"`
+	IndexName    string `json:"indexName"`
+	Username     string `json:"username"`
+	APIKey       string `json:"apiKey,omitempty"`
+	Password     string `json:"password,omitempty"`
+	MaxSizeBytes int    `json:"maxSizeBytes"`
+}
+
+// safe returns a copy of e with credential values redacted.
+func (e ElasticExporter) safe() elasticExporterSafe {
+	s := elasticExporterSafe{
+		Endpoint:     e.Endpoint,
+		IndexName:    e.IndexName,
+		Username:     e.Username,
+		MaxSizeBytes: e.MaxSizeBytes,
+	}
+	if e.APIKey != "" {
+		s.APIKey = redactedSecret
+	}
+	if e.Password != "" {
+		s.Password = redactedSecret
+	}
+	return s
+}
+
+// String returns a redacted representation of e, so printing an exporter
+// with fmt does not expose APIKey or Password. It has a value receiver so
+// both ElasticExporter and *ElasticExporter use it.
+func (e ElasticExporter) String() string {
+	s := e.safe()
+	return fmt.Sprintf("ElasticExporter{Endpoint:%q, IndexName:%q, Username:%q, APIKey:%q, Password:%q, MaxSizeBytes:%d}",
+		s.Endpoint, s.IndexName, s.Username, s.APIKey, s.Password, s.MaxSizeBytes)
+}
+
+// GoString returns a redacted Go-syntax representation of e for %#v. Like
+// String, it has a value receiver so values and pointers both use it.
+func (e ElasticExporter) GoString() string {
+	s := e.safe()
+	return fmt.Sprintf("telemetry.ElasticExporter{Endpoint:%#v, IndexName:%#v, Username:%#v, APIKey:%#v, Password:%#v, MaxSizeBytes:%#v}",
+		s.Endpoint, s.IndexName, s.Username, s.APIKey, s.Password, s.MaxSizeBytes)
+}
+
+// MarshalJSON encodes e with APIKey and Password redacted. It has a value
+// receiver so values and pointers both use it.
+func (e ElasticExporter) MarshalJSON() ([]byte, error) {
+	return json.Marshal(e.safe())
+}
 
 // ElasticExporter indexes records as documents in Elastic (Elastic Cloud
 // Hosted, Elastic Cloud Serverless, or self-managed Elasticsearch) via
@@ -50,7 +109,7 @@ type ElasticExporter struct {
 	APIKey string
 
 	// Username and Password are used for HTTP Basic authentication when
-	// APIKey is empty.
+	// APIKey is empty. Both must be non-empty for basic auth.
 	Username string
 	Password string
 
@@ -65,8 +124,8 @@ func (e *ElasticExporter) Export(ctx context.Context, record Record) error {
 	if e.Endpoint == "" {
 		return fmt.Errorf("telemetry.ElasticExporter: Endpoint is required")
 	}
-	if e.APIKey == "" && e.Username == "" && e.Password == "" {
-		return fmt.Errorf("telemetry.ElasticExporter: APIKey or Username/Password is required")
+	if e.APIKey == "" && (e.Username == "" || e.Password == "") {
+		return fmt.Errorf("telemetry.ElasticExporter: APIKey or both Username and Password are required")
 	}
 
 	indexName := e.IndexName

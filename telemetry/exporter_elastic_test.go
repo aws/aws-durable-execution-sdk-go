@@ -2,8 +2,8 @@ package telemetry
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,16 +71,35 @@ func TestElasticExporter_BasicAuth(t *testing.T) {
 	}
 }
 
-func TestElasticExporter_PasswordOnly_SendsBasicAuth(t *testing.T) {
-	srv, c := newElasticServer(t, http.StatusOK, "")
-	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, Password: "secret"}
+func TestElasticExporter_PasswordOnly_ReturnsError(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer srv.Close()
 
-	if err := exp.Export(context.Background(), Record{}); err != nil {
-		t.Fatalf("Export: %v", err)
+	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, Password: "secret"}
+	err := exp.Export(context.Background(), Record{})
+	if err == nil {
+		t.Fatal("expected an error for password-only basic auth")
 	}
-	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(":secret"))
-	if got := c.req.Header.Get("Authorization"); got != want {
-		t.Errorf("Authorization = %q, want %q", got, want)
+	if !strings.Contains(err.Error(), "Username and Password") {
+		t.Errorf("expected error to require both Username and Password, got: %v", err)
+	}
+	if called {
+		t.Error("expected no request when Username is empty")
+	}
+}
+
+func TestElasticExporter_UsernameOnly_ReturnsError(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer srv.Close()
+
+	exp := &ElasticExporter{Client: srv.Client(), Endpoint: srv.URL, Username: "elastic"}
+	if err := exp.Export(context.Background(), Record{}); err == nil {
+		t.Fatal("expected an error for username-only basic auth")
+	}
+	if called {
+		t.Error("expected no request when Password is empty")
 	}
 }
 
@@ -185,6 +204,59 @@ func TestElasticExporter_MaxRecordSizeBytes(t *testing.T) {
 	exp.MaxSizeBytes = 500
 	if got := exp.MaxRecordSizeBytes(); got != 500 {
 		t.Errorf("expected 500, got %d", got)
+	}
+}
+
+func TestElasticExporter_RedactsCredentials(t *testing.T) {
+	const (
+		apiKey   = "api-key-secret-7f3a91"
+		password = "basic-password-secret-2c8d40"
+	)
+	value := ElasticExporter{
+		Endpoint:     "https://elastic.example.com",
+		IndexName:    "telemetry-index",
+		Username:     "elastic",
+		APIKey:       apiKey,
+		Password:     password,
+		MaxSizeBytes: 1234,
+	}
+
+	forms := []struct {
+		name     string
+		exporter any
+	}{
+		{name: "value", exporter: value},
+		{name: "pointer", exporter: &value},
+	}
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			jsonBytes, err := json.Marshal(form.exporter)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			outputs := map[string]string{
+				"%v":   fmt.Sprintf("%v", form.exporter),
+				"%+v":  fmt.Sprintf("%+v", form.exporter),
+				"%#v":  fmt.Sprintf("%#v", form.exporter),
+				"json": string(jsonBytes),
+			}
+			for format, out := range outputs {
+				if strings.Contains(out, apiKey) {
+					t.Errorf("%s output contains the API key: %s", format, out)
+				}
+				if strings.Contains(out, password) {
+					t.Errorf("%s output contains the password: %s", format, out)
+				}
+				if !strings.Contains(out, redactedSecret) {
+					t.Errorf("%s output does not show a redaction marker: %s", format, out)
+				}
+				for _, want := range []string{value.Endpoint, value.IndexName, value.Username, "1234"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("%s output is missing non-secret config %q: %s", format, want, out)
+					}
+				}
+			}
+		})
 	}
 }
 

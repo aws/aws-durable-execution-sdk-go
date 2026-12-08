@@ -519,7 +519,12 @@ exporter := &telemetry.ElasticExporter{
 `APIKey` is Elastic's base64-encoded `id:api_key` value (the `encoded` field)
 and is sent as `Authorization: ApiKey <value>`. For self-managed clusters, set
 `Username` and `Password` for HTTP Basic auth instead. `APIKey` takes
-precedence when both are set. `Export` returns an error if neither is set.
+precedence when both are set. `Export` returns an error before any request
+unless `APIKey` is set or both `Username` and `Password` are non-empty.
+
+`Endpoint` must be a valid `http://` or `https://` URL. `IndexName` must be a
+literal index or alias name without `/`, `?`, or `#`. `MaxSizeBytes` must be
+positive; zero uses the default 10 MB.
 
 Like the OpenSearch exporter, it POSTs to `{endpoint}/{index}/_doc`, so Elastic
 assigns the document ID and each export appends a new document. It does not
