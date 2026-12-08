@@ -1142,14 +1142,20 @@ func (c *execContext) operationHookInfo(id, name, opType, subType string, isRepl
 // An operation beyond the plugin depth bound has a nil dispatcher; see
 // hooksAt.
 //
-// Each operation dispatches at most one start per invocation. A live
-// operation reports PluginOperationStarted. An operation replayed before it
-// has settled reports its checkpointed status. A Step and a
-// WaitForCondition are the exception: the invocation runs a new attempt, so
-// the caller passes PluginOperationStarted. OnOperationStart on Plugin
-// documents IsReplay of each start. Each operation decides whether a
-// terminal replay also dispatches a start; see the operation's own
-// documentation.
+// Each operation dispatches at most one start per invocation.
+//
+// dispatchOperationStart does not choose status. The function that runs
+// the operation, such as runStep, passes it:
+//
+//   - The operation has no checkpoint: PluginOperationStarted.
+//   - A previous invocation checkpointed the operation and recorded no
+//     outcome: the status that the checkpoint holds.
+//   - The same case in runStep and runWaitForCondition:
+//     PluginOperationStarted, because this invocation runs a new attempt.
+//
+// That function also sets info.IsReplay; OnOperationStart on Plugin
+// states the rule. An operation whose checkpoint is terminal dispatches
+// no start.
 func dispatchOperationStart(ec *execContext, info OperationHookInfo, status PluginOperationStatus) {
 	dispatchOperationStartTo(ec.operationHooks(), ec, info, status)
 }
