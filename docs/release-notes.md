@@ -64,6 +64,116 @@ modes.
 Returning the error of a suspending operation is still the correct use. See
 "Error Propagation" in the package documentation.
 
+### Changed: an abandoned Map or Parallel item dispatches no end
+
+The plugin API is experimental, and this is a change to the hooks of a
+`Map` or `Parallel` that completes early.
+
+A batch that meets its completion config returns while some items still
+run. The batch abandons those items. An item abandoned before it records an
+outcome has no terminal checkpoint.
+
+Before, the invocation that abandoned an item dispatched `OnOperationEnd`
+for it with status `PluginOperationStarted`. So a plugin received an end
+whose status was not terminal.
+
+Now an abandoned item that recorded no outcome dispatches no end, in the
+invocation that abandons it and in every later one. Every `OnOperationEnd`
+reports a terminal status. A plugin reads such an item, still Started, from
+`InvocationEndHookInfo.Operations`.
+
+An item can record its outcome while the batch completes. That item
+dispatches its end with the terminal status, as it did before. The batch
+result reports it Started.
+
+### Changed: `WaitForCondition` dispatches a start in every invocation that runs a check
+
+The plugin API is experimental, and this is a change to its hooks.
+
+A `WaitForCondition` that is not yet met suspends the invocation. A later
+invocation runs the next check.
+
+Before, only the invocation that ran the first check dispatched
+`OnOperationStart`. A later invocation dispatched `OnOperationAttemptStart`
+and `OnOperationAttemptEnd` for its check, and no operation start.
+
+Now every invocation that runs a check dispatches `OnOperationStart` once,
+before the attempt start. The start reports `PluginOperationStarted`. Its
+`Attempt` is the number of the check the invocation runs first. `IsReplay`
+is true when the operation already has a checkpoint.
+
+A `Step` re-entered for a retry already dispatched a start with status
+`PluginOperationStarted`.
+
+### Changed: a re-entered `Step` reports `IsReplay` true and its checkpointed start time
+
+The plugin API is experimental, and this is a change to its hooks.
+
+A `Step` is re-entered when a previous invocation checkpointed it and
+recorded no outcome, for example a step whose retry is due.
+
+Before, the `OnOperationStart` of a re-entered `Step` reported whether the
+enclosing context was replaying when it reached the step. So the start
+could report `IsReplay` false for a step that already had a checkpoint.
+The start and the `OnOperationEnd` that followed it reported the time the
+invocation reached the step as `StartTimestamp`. So each invocation
+reported a different start for the same step.
+
+Now that start reports `IsReplay` true whenever the step already has a
+checkpoint, as the start of a re-entered `WaitForCondition` does. The
+start and the end report the start time that the step's checkpoint holds
+as `StartTimestamp`.
+
+The start of a step with no checkpoint still reports `IsReplay` false and
+the current time. The `IsReplay` of the end is unchanged. `StartTimestamp`
+on the attempt hooks is still when the attempt began.
+
+### Changed: the end of a `Step` or a `WaitForCondition` reports its checkpointed times
+
+The plugin API is experimental, and this is a change to its hooks.
+
+This entry covers the `OnOperationEnd` of a `Step` or a `WaitForCondition`
+whose outcome the invocation recorded.
+
+Before, the end of a `Step` reported the current time as `EndTimestamp`.
+The end of a `WaitForCondition` reported the end time that its terminal
+checkpoint holds. Both ends reported the `StartTimestamp` of their
+`OnOperationStart`.
+
+Now the end reports the end time that the operation's terminal checkpoint
+holds. It also reports the start time that the checkpoint holds as
+`StartTimestamp`. So the two times of the end come from the checkpoint.
+For an operation with no checkpoint before this invocation, the
+`OnOperationStart` reported the current time, so the `StartTimestamp` of
+the end can differ from it.
+
+Two ends report the current time as `EndTimestamp` and the
+`StartTimestamp` of their start. One is the end of a step whose SUCCEED
+the SDK queued under `AtLeastOnceAsync`, because the SDK does not wait for
+that SUCCEED to be recorded. The other is an end whose checkpoint response
+omits the operation's terminal record, its start time or its end time.
+Before, the end of a `WaitForCondition` whose checkpoint response omitted
+only the start time reported the checkpointed end time.
+
+A step that fails under `AtLeastOnceAsync` reports the checkpointed times,
+because the SDK waits for its FAIL to be recorded.
+
+`EndTimestamp` on the attempt hooks is unchanged.
+
+### Documented: a hook can fire after `OnInvocationEnd`
+
+The plugin API is experimental. This entry corrects its documentation and
+changes no behavior.
+
+The `Plugin` documentation said `OnInvocationEnd` fires last. The handler
+can return while a goroutine that it started and did not await is still
+running, such as the body of `Go`. A hook that such a goroutine reaches
+can be called after `OnInvocationEnd`. The documentation now says that
+this order is unspecified.
+
+The hooks of every operation the handler awaited still return before
+`OnInvocationEnd` fires.
+
 ### Changed: the telemetry plugin reads operations from checkpoints only
 
 This is a breaking change to the records that the telemetry plugin emits. It
@@ -230,8 +340,9 @@ outcome is new in three cases:
 
 A later invocation that replays the operation dispatches no start. It
 dispatches no end either, unless it lists the operation in
-`UpdatedOperations` again. An abandoned `Map` or `Parallel` item dispatches
-no end on replay.
+`UpdatedOperations` again. An abandoned `Map` or `Parallel` item that
+recorded no outcome dispatches no end in any invocation; see "an abandoned
+Map or Parallel item dispatches no end" above.
 
 An end can repeat when an invocation fails and is retried. The retry can
 list in `UpdatedOperations` an operation whose end the failed invocation

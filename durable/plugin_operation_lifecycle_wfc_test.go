@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // wfcRecorder records the operation-level and attempt-level hook calls of
@@ -106,8 +108,11 @@ func wfcOp(status string, details *wireStepDetails) wireOperation {
 //
 // Invocation 1 runs attempt 1: the operation start is dispatched once,
 // before the attempt hooks, then the invocation suspends with no end.
-// Invocations 2 and 3 run attempts 2 and 3 with no operation start;
-// attempt 3 satisfies the condition and the end reports SUCCEEDED with the
+// Invocations 2 and 3 run attempts 2 and 3. Each dispatches a replayed
+// start with status STARTED and its attempt number, before the attempt
+// hooks. Invocation 2 finds the checkpoint STARTED and invocation 3 finds
+// it READY, so the start reports STARTED whatever the checkpointed status.
+// Attempt 3 satisfies the condition and the end reports SUCCEEDED with the
 // final attempt count and state. Invocation 4 replays the terminal
 // checkpoint with no hook, because invocation 3 dispatched the end.
 // Invocation 5 lists the operation as updated, so it dispatches one end
@@ -140,14 +145,15 @@ func TestOperationLifecycleWaitForConditionMultiInvocation(t *testing.T) {
 		return []wireOperation{lifecycleExecOp(), wfcOp("STARTED", &wireStepDetails{Attempt: attempt, Result: result})}
 	}
 	events, ops, _ = invoke("tok2", state(1, "1"), invocationPending)
-	assertStrings(t, events, "astart:2:true", "aend:2:SUCCEEDED")
-	if len(ops) != 0 {
-		t.Fatalf("invocation 2 dispatched operation events %v, want none", summarize(ops))
-	}
+	assertStrings(t, events, "start:STARTED:2:true", "astart:2:true", "aend:2:SUCCEEDED")
+	assertIdentity(t, ops[0], hashID("1"), "poll", string(OperationTypeStep), OperationSubTypeWaitForCondition, "")
+	assertReplayedTimestamps(t, ops[0], false)
 
-	events, ops, aends := invoke("tok3", state(2, "2"), invocationSucceeded)
-	assertStrings(t, events, "astart:3:true", "aend:3:SUCCEEDED", "end:SUCCEEDED:3:false")
-	end := ops[0]
+	ready := []wireOperation{lifecycleExecOp(), wfcOp("READY", &wireStepDetails{Attempt: 2, Result: "2"})}
+	events, ops, aends := invoke("tok3", ready, invocationSucceeded)
+	assertStrings(t, events, "start:STARTED:3:true", "astart:3:true", "aend:3:SUCCEEDED", "end:SUCCEEDED:3:false")
+	assertReplayedTimestamps(t, ops[0], false)
+	end := ops[1]
 	assertIdentity(t, end, hashID("1"), "poll", string(OperationTypeStep), OperationSubTypeWaitForCondition, "")
 	if end.info.Result != "3" || end.info.Error != nil {
 		t.Errorf("end Result = %q Error = %v, want %q and nil", end.info.Result, end.info.Error, "3")
@@ -193,10 +199,113 @@ func TestOperationLifecycleWaitForConditionReplayedPending(t *testing.T) {
 	}
 }
 
+// readyOnWorkSucceedClient answers every checkpoint. Its response to the
+// SUCCEED of the step at position 1 reports the poll at position 2 READY
+// after attempt 1. Its response to a RETRY of the poll reports the poll
+// PENDING, so the poll parks after the attempt it runs.
+type readyOnWorkSucceedClient struct{}
+
+func (readyOnWorkSucceedClient) GetExecutionState(context.Context, GetExecutionStateInput) (GetExecutionStateOutput, error) {
+	return GetExecutionStateOutput{}, nil
+}
+
+func (readyOnWorkSucceedClient) Checkpoint(_ context.Context, in CheckpointInput) (CheckpointOutput, error) {
+	out := CheckpointOutput{CheckpointToken: in.CheckpointToken}
+	for _, u := range in.Updates {
+		if u.Action == OperationActionSucceed && aws.ToString(u.Id) == hashID("1") {
+			out.NewExecutionState = []Operation{{
+				Id: aws.String(hashID("2")), Type: OperationTypeStep, Status: OperationStatusReady,
+				SubType: aws.String(OperationSubTypeWaitForCondition), Name: aws.String("poll"),
+				StartTimestamp: aws.Time(lifecycleStart),
+				StepDetails:    &StepDetails{Attempt: 1},
+			}}
+		}
+		if u.Action == OperationActionRetry && aws.ToString(u.Id) == hashID("2") {
+			out.NewExecutionState = []Operation{{
+				Id: aws.String(hashID("2")), Type: OperationTypeStep, Status: OperationStatusPending,
+				SubType: aws.String(OperationSubTypeWaitForCondition), Name: aws.String("poll"),
+				StartTimestamp: aws.Time(lifecycleStart),
+				StepDetails:    &StepDetails{Attempt: 2},
+			}}
+		}
+	}
+	return out, nil
+}
+
+// TestOperationLifecycleWaitForConditionPendingBecomesReady asserts that an
+// invocation which finds the poll PENDING, and receives its READY record
+// while it waits, dispatches one replayed start with status STARTED before
+// the hooks of attempt 2.
+//
+// The step "work" keeps the invocation running while the poll waits. The
+// response to its SUCCEED carries the READY record of the poll.
+func TestOperationLifecycleWaitForConditionPendingBecomesReady(t *testing.T) {
+	rec := &wfcRecorder{}
+	all := rec.plugin()
+	isPoll := func(info OperationHookInfo) bool { return info.SubType == OperationSubTypeWaitForCondition }
+	pollOnly := Plugin{
+		OnOperationStart: func(ctx context.Context, info OperationHookInfo) {
+			if isPoll(info) {
+				all.OnOperationStart(ctx, info)
+			}
+		},
+		OnOperationEnd: func(ctx context.Context, info OperationHookInfo) {
+			if isPoll(info) {
+				all.OnOperationEnd(ctx, info)
+			}
+		},
+		OnOperationAttemptStart: func(ctx context.Context, info AttemptHookInfo) {
+			if isPoll(info.OperationHookInfo) {
+				all.OnOperationAttemptStart(ctx, info)
+			}
+		},
+		OnOperationAttemptEnd: func(ctx context.Context, info AttemptEndHookInfo) {
+			if isPoll(info.OperationHookInfo) {
+				all.OnOperationAttemptEnd(ctx, info)
+			}
+		},
+	}
+	handler := Wrap(func(ctx Context, _ string) (int, error) {
+		work := StepAsync(ctx, "work", func(StepContext) (string, error) {
+			// Long enough for the handler to reach the poll and wait on it.
+			time.Sleep(100 * time.Millisecond)
+			return "worked", nil
+		})
+		state, err := WaitForCondition(ctx, "poll", func(_ StepContext, state int) (int, error) {
+			return state + 1, nil
+		}, ConditionConfig[int]{
+			WaitStrategy: func(int, int) WaitDecision { return WaitDecision{Continue: true, Delay: time.Second} },
+		})
+		if err != nil {
+			return 0, err
+		}
+		if _, err := work.Result(ctx); err != nil {
+			return 0, err
+		}
+		return state, nil
+	}, withTestPlugins(pollOnly), withLambdaAPI(readyOnWorkSucceedClient{}))
+
+	poll := wfcOp("PENDING", &wireStepDetails{Attempt: 1, Result: "1"})
+	poll.Id = hashID("2")
+	ops := []wireOperation{
+		lifecycleExecOp(),
+		{Id: hashID("1"), Status: "STARTED", Type: "STEP", SubType: OperationSubTypeStep, Name: "work"},
+		poll,
+	}
+	resp, err := handler(makePluginContext(), makePluginPayload(t, "arn:test:lifecycle", "tok1", ops))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPluginResponseStatus(t, resp, invocationPending)
+	events, opEvents, _ := rec.take()
+	assertStrings(t, events, "start:STARTED:2:true", "astart:2:true", "aend:2:SUCCEEDED")
+	assertIdentity(t, opEvents[0], hashID("2"), "poll", string(OperationTypeStep), OperationSubTypeWaitForCondition, "")
+	assertReplayedTimestamps(t, opEvents[0], false)
+}
+
 // TestOperationLifecycleWaitForConditionReenteredStart asserts that an
 // invocation which finds the START checkpointed with no completed attempt
-// runs attempt 1 and dispatches a replayed start with the checkpointed
-// status: the operation is still at its first attempt.
+// runs attempt 1 and dispatches a replayed start with status STARTED.
 func TestOperationLifecycleWaitForConditionReenteredStart(t *testing.T) {
 	rec := &wfcRecorder{}
 	handler := pollingHandler(rec.plugin())

@@ -74,9 +74,14 @@ import (
 // WrapInvocation around the handler. The operation-level hooks fire inside
 // the handler as the operations run. OnOperationChange fires while the
 // handler runs, once for each checkpoint response that changes the status
-// of at least one operation. OnInvocationEnd fires last, once the
-// invocation's outcome is decided and recorded and every queued
-// OnOperationChange report is dispatched. Exactly one OnInvocationStart and
+// of at least one operation. OnInvocationEnd fires once the invocation's
+// outcome is decided and recorded and every queued OnOperationChange
+// report is dispatched. The handler can return while a goroutine that it
+// started and did not await is still running, such as the body of [Go].
+// The order between OnInvocationEnd and a hook that such a goroutine
+// reaches is unspecified. The SDK may call that hook before
+// OnInvocationEnd, call it after OnInvocationEnd, or not call it.
+// Exactly one OnInvocationStart and
 // exactly one OnInvocationEnd fire per invocation. Every operation-level hook receives an
 // [OperationHookInfo] whose IsReplay reports whether the operation is
 // replayed from a checkpoint; each hook's documentation states when it
@@ -206,9 +211,10 @@ type Plugin struct {
 	// finished, Pending when the invocation suspended on an operation that
 	// completes later, and Retrying when the invocation returned an error
 	// to Lambda and the service will invoke the execution again. See the
-	// [PluginInvocationStatus] constants. It is the last hook of the
-	// invocation: WrapInvocation and the hooks of every operation the
-	// handler awaited have returned before it fires. On Succeeded it
+	// [PluginInvocationStatus] constants. WrapInvocation and the hooks of
+	// every operation the handler awaited have returned before it fires.
+	// A hook of an operation the handler did not await can fire after it;
+	// see the order paragraph of [Plugin]. On Succeeded it
 	// fires only after the result has been recorded, so a plugin never
 	// reports a success the execution has not committed. It fires on
 	// every invocation, whether the handler completed, suspended, or
@@ -223,7 +229,11 @@ type Plugin struct {
 	// operation dispatches at most one start per invocation. An
 	// operation that runs live reports [PluginOperationStarted] with
 	// IsReplay false. An operation that is re-entered before it settled
-	// reports its checkpointed status with IsReplay true. An operation
+	// reports its checkpointed status with IsReplay true. A [Step] and a
+	// [WaitForCondition] are the exception: an invocation that re-enters
+	// one runs a new attempt, so the start reports
+	// [PluginOperationStarted] whatever the checkpointed status, with
+	// IsReplay true. An operation
 	// replayed from a terminal checkpoint dispatches no start, because
 	// the invocation that started it dispatched the start. A Step whose
 	// retry is scheduled and not yet due dispatches no hook until the
@@ -240,7 +250,13 @@ type Plugin struct {
 	// terminal status: Succeeded, Failed, TimedOut, Stopped, or
 	// Cancelled. Each operation dispatches at most one end per
 	// invocation, after OnOperationAttemptEnd of its final attempt and,
-	// for a context operation, after its body has returned.
+	// for a context operation, after its body has returned. A [Map] or
+	// [Parallel] item that the batch abandons on early completion before
+	// the item records an outcome has no terminal status, so it
+	// dispatches no end. A plugin reads such an item, still Started, from
+	// [InvocationEndHookInfo].Operations. An item that records its
+	// outcome while the batch completes dispatches its end with that
+	// terminal status, and the batch result reports it Started.
 	//
 	// One rule decides which invocation dispatches the end. It applies
 	// to every operation type. An invocation dispatches the end of an
@@ -621,15 +637,30 @@ type OperationHookInfo struct {
 	ChildrenOmitted bool
 
 	// StartTimestamp is when this operation began. Set on OnOperationStart
-	// and OnOperationEnd; zero on hooks where not yet known. On the attempt
+	// and OnOperationEnd; zero on hooks where not yet known. For an
+	// operation re-entered before it settled, it is the start time that
+	// the operation's checkpoint holds. The OnOperationEnd of a [Step]
+	// or a [WaitForCondition] whose outcome this invocation recorded
+	// reports the start time of the operation's terminal checkpoint when
+	// it reports that checkpoint's end time, so it can differ from the
+	// StartTimestamp of the operation's OnOperationStart. On the attempt
 	// hooks it is when the attempt began, before WrapOperationAttemptFn.
 	StartTimestamp time.Time
 
 	// EndTimestamp is when this operation reached a terminal state. Set on
-	// OnOperationEnd; zero on OnOperationStart. On OnOperationAttemptEnd it
-	// is when the attempt body and the WrapOperationAttemptFn hooks around
-	// it returned, for every outcome, read from the SDK's clock. Zero on
-	// OnOperationAttemptStart.
+	// OnOperationEnd; zero on OnOperationStart. On OnOperationEnd it is
+	// the end time that the operation's terminal checkpoint holds. It is
+	// the current time when this invocation recorded the outcome and
+	// cannot read the checkpoint's end time: the checkpoint response
+	// omits it, or the operation is a [Step] whose SUCCEED the SDK
+	// queued under [AtLeastOnceAsync] and did not wait for. The end of a
+	// [Step] or a [WaitForCondition] whose checkpoint response omits the
+	// terminal record or its start time reports the current time too. So
+	// does an operation that
+	// writes no checkpoint. On
+	// OnOperationAttemptEnd it is when the attempt body and the
+	// WrapOperationAttemptFn hooks around it returned, for every
+	// outcome, read from the SDK's clock. Zero on OnOperationAttemptStart.
 	EndTimestamp time.Time
 
 	// Result is the operation's serialized result (raw wire form), if any.
@@ -1111,12 +1142,20 @@ func (c *execContext) operationHookInfo(id, name, opType, subType string, isRepl
 // An operation beyond the plugin depth bound has a nil dispatcher; see
 // hooksAt.
 //
-// Each operation dispatches at most one start per invocation. A live
-// operation reports PluginOperationStarted. An operation replayed before it
-// has settled reports its checkpointed status, so a plugin can tell a
-// replayed start from a live one by info.IsReplay and by the status. Each
-// operation decides whether a terminal replay also dispatches a start; see
-// the operation's own documentation.
+// Each operation dispatches at most one start per invocation.
+//
+// dispatchOperationStart does not choose status. The function that runs
+// the operation, such as runStep, passes it:
+//
+//   - The operation has no checkpoint: PluginOperationStarted.
+//   - A previous invocation checkpointed the operation and recorded no
+//     outcome: the status that the checkpoint holds.
+//   - The same case in runStep and runWaitForCondition:
+//     PluginOperationStarted, because this invocation runs a new attempt.
+//
+// That function also sets info.IsReplay; OnOperationStart on Plugin
+// states the rule. An operation whose checkpoint is terminal dispatches
+// no start.
 func dispatchOperationStart(ec *execContext, info OperationHookInfo, status PluginOperationStatus) {
 	dispatchOperationStartTo(ec.operationHooks(), ec, info, status)
 }

@@ -704,8 +704,8 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 		dispatchUnreachedEnds(pd, ctx, in.DurableExecutionArn, state, depthBound)
 	}
 
-	// invocationEnd dispatches OnInvocationEnd, the last hook of the
-	// invocation. It first closes the change queue and waits for the
+	// invocationEnd dispatches OnInvocationEnd. It first closes the change
+	// queue and waits for the
 	// OnOperationChange reports queued so far, so every change a checkpoint
 	// response delivered before this point is reported before
 	// OnInvocationEnd, and none is reported after it.

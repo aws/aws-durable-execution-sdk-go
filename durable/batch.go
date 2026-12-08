@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -1263,11 +1262,6 @@ func executeBatchItems[I, O any](
 
 		accepted := make(map[int]BatchItem[O], totalItems)
 		startedIdx := make(map[int]struct{}, totalItems)
-		// endedIdx holds the items whose worker dispatched an end event:
-		// every item that reported a terminal outcome, counted or not. An
-		// abandoned item outside this set gets its end below, once every
-		// worker has drained.
-		endedIdx := make(map[int]struct{}, totalItems)
 		nextToAdmit := 0
 		inFlight := 0  // goroutines not yet drained from outcomeCh
 		slotsUsed := 0 // concurrency slots held (terminal release only)
@@ -1354,12 +1348,10 @@ func executeBatchItems[I, O any](
 				// A terminal outcome that raced the completion decision:
 				// the branch is abandoned (reported started, not counted).
 				// Its worker checkpointed the outcome and dispatched the
-				// end, so no abandoned end follows.
-				endedIdx[out.index] = struct{}{}
+				// end.
 				slotsUsed--
 			default:
 				accepted[out.index] = out.item
-				endedIdx[out.index] = struct{}{}
 				slotsUsed--
 				decided, stop, derr := decider.terminal(out.index, out.item.Status)
 				if derr != nil {
@@ -1422,25 +1414,18 @@ func executeBatchItems[I, O any](
 
 		// Assemble in input order: terminal outcomes are counted;
 		// started-but-abandoned branches are reported STARTED; branches
-		// that never started are omitted. An abandoned NORMAL branch
-		// whose worker dispatched no end (it unwound on the abandon
-		// signal or suspended) dispatches its end here, on this
-		// goroutine, after every worker has drained: the end reports
-		// STARTED, the status of the branch's checkpoint and of the
-		// BatchItem that reports it. FLAT items dispatch no events.
+		// that never started are omitted. An abandoned branch whose
+		// worker unwound on the abandon signal or suspended has no
+		// outcome, so it dispatches no end.
 		for i := 0; i < totalItems; i++ {
 			if item, ok := accepted[i]; ok {
 				results = append(results, item)
 				continue
 			}
 			if _, ok := startedIdx[i]; ok {
-				itemName := itemNameForIndex(options, i)
-				if _, ended := endedIdx[i]; !ended && options.nesting != NestingFlat {
-					dispatchBatchItemAbandoned(ec, parentID, preClaimed[i].childID, itemName, childSubType)
-				}
 				results = append(results, BatchItem[O]{
 					Index:  i,
-					Name:   itemName,
+					Name:   itemNameForIndex(options, i),
 					Status: BatchItemStarted,
 				})
 			}
@@ -1504,8 +1489,8 @@ func runPreClaimedBatchItem[O any](
 	// checkpoint must stay STARTED too: a SUCCEEDED or FAILED child record
 	// would disagree with the batch result the parent checkpoint stores.
 	// Unwind the worker the way an abandoned operation does, without a
-	// checkpoint. The coordinator treats this outcome as abandoned and
-	// dispatches the item's end once every worker has drained.
+	// checkpoint. The coordinator treats this outcome as abandoned. The
+	// item has no outcome, so it dispatches no end.
 	if abandon.abandoned() {
 		return BatchItem[O]{}, errSuspendExecution
 	}
@@ -2478,7 +2463,6 @@ func replayBatchChildrenFromRecord[I, O any](
 		childID := sib.next()
 		itemName := itemNameForIndex(options, i)
 		if record.abandoned(i) {
-			// The invocation that abandoned the item dispatched its end.
 			// The item has no outcome to observe, so a replay
 			// dispatches nothing.
 			results = append(results, BatchItem[O]{
@@ -2595,15 +2579,14 @@ func batchChildUpdate(ec *execContext, childID, childName, childSubType, parentI
 // body, once its START is queued, and SUCCEEDED or FAILED
 // after its terminal checkpoint. An item re-entered while its checkpoint
 // is still STARTED dispatches a replayed start with that status. An item
-// the batch abandoned on early completion has no terminal checkpoint; the
-// batch dispatches its end once every item worker has drained, with status
-// STARTED, the status of the item's checkpoint and of the BatchItem that
-// reports it. That end is distinguishable from SUCCEEDED and FAILED by its
-// status. An item replayed from a terminal checkpoint dispatches no start.
-// It dispatches its end only when the invocation is the first to observe
-// the outcome, as a batch does. An abandoned item dispatches nothing on
-// replay. A batch replayed from its stored aggregate result does not visit
-// its items, so they dispatch nothing.
+// the batch abandoned on early completion before it recorded an outcome has
+// no terminal checkpoint, so it dispatches no end, in the invocation that
+// abandoned it or on replay. An item can record its outcome while the batch
+// completes. Its worker then dispatches the end with that terminal status,
+// and the batch result still reports the item STARTED. An item replayed from a terminal checkpoint dispatches no start. It
+// dispatches its end only when the invocation is the first to observe the
+// outcome, as a batch does. A batch replayed from its stored aggregate
+// result does not visit its items, so they dispatch nothing.
 // Items run under concurrency dispatch their events from their own
 // goroutines, so hooks may run in parallel; see the goroutine safety note
 // on Plugin.
@@ -2665,17 +2648,6 @@ func dispatchBatchItemEnd(ec *execContext, parentID string, start OperationHookI
 	}
 	info.Result = result
 	dispatchOperationEndTo(hooks, ec, info, PluginOperationSucceeded)
-}
-
-// dispatchBatchItemAbandoned dispatches the end of the item childID of the
-// batch parentID, which the batch abandoned on early completion. The item
-// has no terminal checkpoint, so the end reports STARTED: the status of
-// its checkpoint and of the BatchItem that reports it.
-func dispatchBatchItemAbandoned(ec *execContext, parentID, childID, itemName, childSubType string) {
-	info := batchItemHookInfo(ec, parentID, childID, itemName, childSubType, false)
-	info.StartTimestamp = checkpointedStartTime(ec.state.get(childID))
-	info.EndTimestamp = time.Now()
-	dispatchOperationEndTo(batchItemHooks(ec, parentID), ec, info, PluginOperationStarted)
 }
 
 // dispatchBatchItemReplayedEnd passes the end of the item childID of the
