@@ -1375,9 +1375,9 @@ the goroutine that dispatches the event. With several, each plugin's hook runs o
 the dispatch joins, so the plugins' hooks for one event run in parallel.
 Hooks of concurrent operations run in parallel too, so a plugin must be
 safe for concurrent use. Construct `Plugin` and the hook info types with
-keyed fields, because fields may be added, and tolerate status values you
-do not know. The [telemetry](telemetry/README.md) module is a complete plugin
-built on this API.
+keyed fields, because fields may be added, and tolerate status and outcome
+values you do not know. The [telemetry](telemetry/README.md) module is a
+complete plugin built on this API.
 
 ## Deliberate differences from the JavaScript SDK
 

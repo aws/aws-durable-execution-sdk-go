@@ -64,7 +64,7 @@ to the module's `go.mod` in the next release.
 Before a minor or patch release of the SDK, check for incompatible API
 changes. `gorelease` lists the API differences from a released version,
 which is its base. Use the latest SDK release as the base, for example
-`v1.0.0`. It needs Go 1.26 or later.
+`v1.0.0`. `gorelease` needs Go 1.26 or later.
 
 ```console
 go run golang.org/x/exp/cmd/gorelease@latest -base=v1.0.0
