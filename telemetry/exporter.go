@@ -9,16 +9,41 @@ import "context"
 //
 // Export errors are swallowed by the plugin (never fail the execution or
 // affect other configured exporters).
+//
+// One Exporter value serves every invocation that a TelemetryPlugin
+// serves. The plugin calls the Export and Flush methods of that value one
+// at a time: no Export call overlaps another Export call or a Flush call
+// of the same TelemetryPlugin. The plugin does not coordinate with other
+// TelemetryPlugin values. So an Exporter value that is passed to two New
+// calls can receive overlapping calls. An Exporter value that
+// Config.Exporters lists twice receives each record in two Export calls at
+// the same time.
+//
+// ctx has the values of the context of the invocation that produced the
+// record. It is never canceled and has no deadline. So the end of the
+// invocation does not cancel an Export call. An invocation can end before
+// the plugin reaches its record. Export is then called later.
+//
+// The plugin sets no deadline for Export. While an Export call blocks, the
+// plugin exports no other record. An implementation that can block applies
+// its own time limit.
 type Exporter interface {
 	Export(ctx context.Context, record Record) error
 }
 
 // Flusher is an optional interface an Exporter may additionally
 // implement to flush any buffered data before the invocation returns.
-// Checked via a type assertion at dispatch time rather than being part
-// of the required Exporter interface.
+// Checked via a type assertion rather than being part of the required
+// Exporter interface.
+//
+// The plugin calls Flush when a sampled-in invocation ends, after the
+// last record of that invocation was passed to Export. Invocations that
+// end at the same time can share one Flush call. So Flush takes no
+// context: the call belongs to no single invocation. The plugin sets no
+// deadline for Flush. An implementation that can block applies its own
+// time limit.
 type Flusher interface {
-	Flush(ctx context.Context) error
+	Flush() error
 }
 
 // SizeLimiter is an optional interface an Exporter may additionally

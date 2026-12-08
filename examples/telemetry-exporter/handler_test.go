@@ -27,7 +27,7 @@ func (e *capturingExporter) Export(_ context.Context, record telemetry.Record) e
 	return nil
 }
 
-func (e *capturingExporter) Flush(_ context.Context) error { return nil }
+func (e *capturingExporter) Flush() error { return nil }
 
 func (e *capturingExporter) snapshot() []telemetry.Record {
 	e.mu.Lock()

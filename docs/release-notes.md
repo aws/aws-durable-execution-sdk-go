@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Changed: the telemetry plugin calls each exporter one call at a time
+
+This is a breaking change to the `telemetry.Flusher` interface and to the
+timing of exporter calls. It fixes issue #165.
+
+Before, each invocation called the exporters on its own. So two invocations
+that ran at the same time could call `Export` or `Flush` of one exporter value
+at the same time.
+
+Now one `TelemetryPlugin` has one export queue for all its invocations. At
+most one background goroutine works on the queue at a time. It exports one
+record at a time and makes every `Flush` call:
+
+- No `Export` call overlaps another `Export` call or a `Flush` call on the
+  same exporter value. The several exporters of one plugin still receive one
+  record at the same time.
+- `Flusher` is now `Flush() error`. Before, it was
+  `Flush(ctx context.Context) error`. A type with the old method still
+  compiles as an `Exporter`. The plugin no longer calls that method. Remove
+  the parameter to restore the call.
+- `Flush` runs when a sampled-in invocation ends, also when the invocation
+  end emits no record. Before, it ran after every exported record.
+  Invocations that end at the same time can share one `Flush` call.
+- With `EmitOnChange`, a hook queues its record and returns. A newer record
+  of an invocation replaces an older one of the same invocation that is
+  still queued. So the exporters can receive fewer running records than
+  before. The record of the invocation end is never replaced.
+- The invocation end waits until its last record was exported and flushed,
+  or until its `ctx` ends. A record that is still queued when the `ctx` ends
+  is exported later and flushed.
+- `Export` receives a context with the values of the invocation's `ctx`.
+  That context is never canceled and has no deadline. Before, `Export`
+  received the invocation's `ctx`. So the end of the invocation no longer
+  cancels an `Export` call.
+- `EmittedAt` is the time at which the plugin built the record. A record
+  can wait in the queue, so its export can start later than that time.
+- The plugin sets no deadline for `Export` or `Flush`. While one call
+  blocks, no other record of the plugin is exported. An exporter that can
+  block must apply a timeout of its own.
+
+The section "Export order and concurrency" of the telemetry README states the
+rules.
+
 ### Fixed: a child context, Map item, or Parallel branch records no outcome after the invocation suspends
 
 The body of a child context, a `Map` item, or a `Parallel` branch can
@@ -539,10 +582,9 @@ invocations.
 
 Each `telemetry.TelemetryPlugin.CreatePlugin` call now allocates fresh invocation
 state. Concurrent invocations through one factory no longer share records,
-operation indexes, sampling decisions, mutexes, or on-change dispatch bookkeeping.
-Each invocation waits for its own in-flight on-change dispatches before its final
-emission. Exporters remain shared. Exporter concurrency and scheduling are separate
-follow-up work.
+operation indexes, sampling decisions, or mutexes. Exporters remain shared. See
+"Changed: the telemetry plugin calls each exporter one call at a time" above for
+how the plugin calls them.
 
 Resumed telemetry records now initialize operations from the full invocation-start
 snapshot, not only externally updated operations. Full-tree records include
