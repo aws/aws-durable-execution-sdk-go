@@ -1454,8 +1454,8 @@ well. Each of these carries an `EXPERIMENTAL` marker in its documentation.
 
 The telemetry module follows semantic versioning from `telemetry/v1.0.0`.
 Its API and its record schema are stable. An incompatible change to either
-needs a new major version. The record's `schemaVersion` stays `"1.0"`. Each
-telemetry release requires the SDK version it was released with.
+needs a new major version. Each telemetry release requires the SDK version
+it was released with.
 
 The analysis module stays below v1. So any release of it may make
 incompatible changes.

@@ -7,9 +7,8 @@ content fields (inputs, outputs, errors) for diagnostics and monitoring.
 
 > This module follows semantic versioning from `telemetry/v1.0.0`. The
 > `telemetry` package API and the record schema are stable. An
-> incompatible change to either needs a new major version. The record's
-> `schemaVersion` stays `"1.0"`. See Versioning in the
-> [root README](../README.md#versioning).
+> incompatible change to either needs a new major version. See Versioning
+> in the [root README](../README.md#versioning).
 
 ## Installation
 
