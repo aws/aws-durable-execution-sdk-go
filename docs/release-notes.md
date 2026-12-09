@@ -40,7 +40,9 @@ of the `durable` package documentation lists its effects.
   longer comparable. So `==`, `!=`, and use as a map key no longer compile.
   Compare the fields you need, or use `reflect.DeepEqual`. The other four
   structs were not comparable before.
-- Runtime behavior is unchanged.
+- The hooks fire as before, with the same field values. Two outputs
+  change: the fmt verbs `%v` and `%+v` print the blank field, and `reflect`
+  reports one more field.
 
 ### Changed: the telemetry plugin calls each exporter one call at a time
 
