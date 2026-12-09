@@ -725,12 +725,26 @@ func TestFileSystemSerdesHashLayoutEscapesOperationID(t *testing.T) {
 }
 
 func TestFileSystemSerdesNeedsOperationContextForFiles(t *testing.T) {
+	const want = "needs an execution ARN and an operation ID"
 	s := NewFileSystemSerdes(t.TempDir())
-	if _, err := s.Marshal(context.Background(), SerdesContext{}, "v"); err == nil {
-		t.Error("Marshal to a file with no context: want error")
+	if _, err := s.Marshal(context.Background(), SerdesContext{}, "v"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Marshal error = %v, want %q", err, want)
 	}
 	var out string
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, []byte(`{"file":"/x.json"}`), &out); err == nil {
-		t.Error("Unmarshal a file envelope with no context: want error")
+	err := s.Unmarshal(context.Background(), SerdesContext{}, []byte(`{"file":"/x.json"}`), &out)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Unmarshal error = %v, want %q", err, want)
+	}
+}
+
+func TestFileSystemSerdesInlineValueNeedsNoContext(t *testing.T) {
+	s := NewFileSystemSerdes(t.TempDir(), FileSystemSerdesConfig{Mode: FileSystemSerdesModeOverflow})
+	data, err := s.Marshal(context.Background(), SerdesContext{}, "small")
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var out string
+	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &out); err != nil || out != "small" {
+		t.Fatalf("Unmarshal = %q, %v; want small", out, err)
 	}
 }
