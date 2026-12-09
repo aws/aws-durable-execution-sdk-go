@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.1.0
 
 ### Changed: the plugin API is stable
 
