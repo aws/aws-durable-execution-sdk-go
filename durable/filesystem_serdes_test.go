@@ -23,7 +23,7 @@ func TestFileSystemSerdesAlwaysMode(t *testing.T) {
 	}
 	input := Item{Name: "test", Value: 42}
 
-	data, err := s.Marshal(context.Background(), SerdesContext{}, input)
+	data, err := s.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestFileSystemSerdesAlwaysMode(t *testing.T) {
 
 	// Unmarshal from envelope.
 	var output Item
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	if output != input {
@@ -74,7 +74,7 @@ func TestFileSystemSerdesOverflowSmall(t *testing.T) {
 
 	// Small value stays inline.
 	input := "small"
-	data, err := s.Marshal(context.Background(), SerdesContext{}, input)
+	data, err := s.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestFileSystemSerdesOverflowSmall(t *testing.T) {
 
 	// Unmarshal.
 	var output string
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	if output != input {
@@ -108,7 +108,7 @@ func TestFileSystemSerdesOverflowLarge(t *testing.T) {
 
 	// Large value overflows to file.
 	input := strings.Repeat("x", 300*1024) // 300KB, exceeds 255KB threshold
-	data, err := s.Marshal(context.Background(), SerdesContext{}, input)
+	data, err := s.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestFileSystemSerdesOverflowLarge(t *testing.T) {
 
 	// Unmarshal from file.
 	var output string
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	if output != input {
@@ -138,7 +138,7 @@ func TestFileSystemSerdesNil(t *testing.T) {
 	dir := t.TempDir()
 	s := NewFileSystemSerdes(dir)
 
-	data, err := s.Marshal(context.Background(), SerdesContext{}, nil)
+	data, err := s.Marshal(context.Background(), testOpContext, nil)
 	if err != nil {
 		t.Fatalf("Marshal nil: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestFileSystemSerdesNil(t *testing.T) {
 	}
 
 	var output *string
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 		t.Fatalf("Unmarshal null: %v", err)
 	}
 	if output != nil {
@@ -171,13 +171,13 @@ func TestFileSystemSerdesRoundTrip(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := NewFileSystemSerdes(dir, FileSystemSerdesConfig{Mode: tt.mode})
-			data, err := s.Marshal(context.Background(), SerdesContext{}, tt.input)
+			data, err := s.Marshal(context.Background(), testOpContext, tt.input)
 			if err != nil {
 				t.Fatalf("Marshal: %v", err)
 			}
 			// Unmarshal into any for comparison.
 			var output any
-			if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+			if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 				t.Fatalf("Unmarshal: %v", err)
 			}
 			// Compare via JSON re-encode.
@@ -190,37 +190,7 @@ func TestFileSystemSerdesRoundTrip(t *testing.T) {
 	}
 }
 
-// Without an execution ARN and operation ID the path is content-addressable
-// whatever the configured layout.
-func TestFileSystemSerdesContentAddressableFallback(t *testing.T) {
-	for _, enc := range []FileSystemPathEncoding{FileSystemPathEncodingURI, FileSystemPathEncodingHash} {
-		dir := t.TempDir()
-		s := NewFileSystemSerdes(dir, FileSystemSerdesConfig{PathEncoding: enc})
-
-		data, err := s.Marshal(context.Background(), SerdesContext{}, "test-value")
-		if err != nil {
-			t.Fatalf("Marshal: %v", err)
-		}
-
-		var env fsEnvelope
-		if err := json.Unmarshal(data, &env); err != nil {
-			t.Fatalf("unmarshal envelope: %v", err)
-		}
-		// File path should use hex-encoded segments.
-		rel, _ := filepath.Rel(dir, env.File)
-		parts := strings.Split(rel, string(filepath.Separator))
-		if len(parts) != 2 {
-			t.Fatalf("encoding %d: expected 2 path segments, got %d: %v", enc, len(parts), parts)
-		}
-		// Both segments should be hex strings (32 hex chars each from 16 bytes).
-		for _, p := range parts {
-			p = strings.TrimSuffix(p, ".json")
-			if len(p) != 32 {
-				t.Errorf("encoding %d: path segment %q has length %d, want 32", enc, p, len(p))
-			}
-		}
-	}
-}
+var testOpContext = SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-0"}
 
 const testExecutionArn = "arn:aws:lambda:us-east-1:000:function:orders:$LATEST/durable-execution/order-42/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 
@@ -432,12 +402,12 @@ func TestFileSystemSerdesEmptyPayload(t *testing.T) {
 	s := NewFileSystemSerdes(dir)
 
 	// Empty string "" is a valid JSON value.
-	data, err := s.Marshal(context.Background(), SerdesContext{}, "")
+	data, err := s.Marshal(context.Background(), testOpContext, "")
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
 	var output string
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &output); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	if output != "" {
@@ -451,85 +421,12 @@ func TestFileSystemSerdesUnmarshalEmptyEnvelope(t *testing.T) {
 	s := NewFileSystemSerdes(dir)
 
 	var output any
-	err := s.Unmarshal(context.Background(), SerdesContext{}, []byte("null"), &output)
+	err := s.Unmarshal(context.Background(), testOpContext, []byte("null"), &output)
 	if err != nil {
 		t.Fatalf("Unmarshal null: %v", err)
 	}
 	if output != nil {
 		t.Errorf("output = %v, want nil", output)
-	}
-}
-
-func TestFileSystemSerdesMissingFile(t *testing.T) {
-	dir := t.TempDir()
-	s := NewFileSystemSerdes(dir)
-
-	// Craft an envelope pointing to a non-existent file.
-	missing := filepath.Join(dir, "nonexistent.json")
-	env := fsEnvelope{File: filepath.Join(dir, "x", "..", "nonexistent.json")}
-	data, _ := json.Marshal(env)
-
-	var output any
-	err := s.Unmarshal(context.Background(), SerdesContext{}, data, &output)
-	if err == nil {
-		t.Fatal("expected error for missing file")
-	}
-	if !strings.Contains(err.Error(), "read file") || !strings.Contains(err.Error(), missing) {
-		t.Errorf("error = %v, want read file error naming %s", err, missing)
-	}
-}
-
-// TestFileSystemSerdesUnmarshalRejectsForgedFile checks a forged envelope path is rejected with no operation context.
-func TestFileSystemSerdesUnmarshalRejectsForgedFile(t *testing.T) {
-	tests := []struct {
-		name     string
-		fileMeta *SerdesContext // meta the file is written with; nil writes it outside basePath
-		edit     bool           // rewrite the file before reading
-		wantErr  string
-	}{
-		{"AnotherOperationsFile",
-			&SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "op-b"}, false,
-			"not a content-addressed file"},
-		{"EditedContentAddressedFile", &SerdesContext{}, true, "not a content-addressed file"},
-		{"OutsideBasePath", nil, false,
-			"outside the configured base path"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			s := NewFileSystemSerdes(dir)
-
-			var file string
-			if tt.fileMeta != nil {
-				data, err := s.Marshal(context.Background(), *tt.fileMeta, map[string]string{"owner": "other"})
-				if err != nil {
-					t.Fatalf("Marshal error: %v", err)
-				}
-				var env fsEnvelope
-				if err := json.Unmarshal(data, &env); err != nil {
-					t.Fatalf("unmarshal envelope: %v", err)
-				}
-				file = env.File
-			} else {
-				file = filepath.Join(t.TempDir(), "secret.json")
-				if err := os.WriteFile(file, []byte(`{"owner":"other"}`), 0o644); err != nil {
-					t.Fatalf("write outside file: %v", err)
-				}
-			}
-
-			if tt.edit {
-				if err := os.WriteFile(file, []byte(`{"owner":"edited"}`), 0o644); err != nil {
-					t.Fatalf("edit file: %v", err)
-				}
-			}
-
-			forged, _ := json.Marshal(fsEnvelope{File: file})
-			var output map[string]string
-			err := s.Unmarshal(context.Background(), SerdesContext{}, forged, &output)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("error = %v, want %q", err, tt.wantErr)
-			}
-		})
 	}
 }
 
@@ -827,9 +724,13 @@ func TestFileSystemSerdesHashLayoutEscapesOperationID(t *testing.T) {
 	}
 }
 
-func TestFileSystemSerdesWithinBasePathRoot(t *testing.T) {
-	s := &fileSystemSerdes{basePath: "/"}
-	if !s.withinBasePath("/a/b.json") {
-		t.Error("/a/b.json should be inside base path /")
+func TestFileSystemSerdesNeedsOperationContextForFiles(t *testing.T) {
+	s := NewFileSystemSerdes(t.TempDir())
+	if _, err := s.Marshal(context.Background(), SerdesContext{}, "v"); err == nil {
+		t.Error("Marshal to a file with no context: want error")
+	}
+	var out string
+	if err := s.Unmarshal(context.Background(), SerdesContext{}, []byte(`{"file":"/x.json"}`), &out); err == nil {
+		t.Error("Unmarshal a file envelope with no context: want error")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -125,10 +126,9 @@ var _ Serdes = (*fileSystemSerdes)(nil)
 // <functionName>/<executionName>/<invocationId>/<operationID>.json, with
 // each segment percent-encoded ([FileSystemPathEncodingURI]). Set
 // [FileSystemSerdesConfig.PathEncoding] to [FileSystemPathEncodingHash] for
-// the hashed layout instead. With an execution ARN and an operation ID,
-// Unmarshal ignores the envelope's file path and reads the operation's own
-// file, which a later Marshal overwrites. Without them, it reads only a
-// content-addressed file under basePath.
+// the hashed layout instead. Writing or reading a file needs an execution
+// ARN and an operation ID. Unmarshal ignores the envelope's file path and
+// reads the operation's own file, which a later Marshal overwrites.
 //
 // File writes are atomic from a reader's perspective: each value is written
 // to a temporary file in the target directory, synced, and renamed over the
@@ -144,8 +144,7 @@ func NewFileSystemSerdes(basePath string, cfg ...FileSystemSerdesConfig) Serdes 
 }
 
 // fsEnvelope is the JSON envelope stored in the checkpoint. File is the
-// path of the offloaded value; Unmarshal reads it only with no operation
-// context, and then only a hash-of-content file under the base path.
+// path of the offloaded value; Unmarshal ignores it and rebuilds the path.
 // Preview is present only when the value was written to a file and
 // [FileSystemSerdesConfig.GeneratePreview] returned a non-nil map; Unmarshal
 // ignores it.
@@ -205,29 +204,14 @@ func (s *fileSystemSerdes) Unmarshal(_ context.Context, meta SerdesContext, data
 	}
 
 	if env.File != "" {
-		if meta.DurableExecutionArn != "" && meta.OperationID != "" {
-			// Rebuild the operation's own path; the envelope path is not read.
-			path := s.filePathFor(meta, nil)
-			contents, err := os.ReadFile(path)
-			if err != nil {
-				return fmt.Errorf("durable: filesystem serdes: read file %q: %w", path, err)
-			}
-			return json.Unmarshal(contents, v)
+		if meta.DurableExecutionArn == "" || meta.OperationID == "" {
+			return errors.New("durable: filesystem serdes: reading a file needs an execution ARN and an operation ID")
 		}
-
-		// Read only a content-addressed file under basePath.
-		path := cleanAbs(env.File)
-		if !s.withinBasePath(path) {
-			return fmt.Errorf(
-				"durable: filesystem serdes: file %q in envelope is outside the configured base path", env.File)
-		}
+		// Rebuild the operation's own path; the envelope path is not read.
+		path := s.filePathFor(meta)
 		contents, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("durable: filesystem serdes: read file %q: %w", path, err)
-		}
-		if !s.isContentAddressedPath(path, contents) {
-			return fmt.Errorf(
-				"durable: filesystem serdes: file %q in envelope is not a content-addressed file", env.File)
 		}
 		return json.Unmarshal(contents, v)
 	}
@@ -240,31 +224,13 @@ func (s *fileSystemSerdes) Unmarshal(_ context.Context, meta SerdesContext, data
 	return json.Unmarshal([]byte("null"), v)
 }
 
-// cleanAbs returns the cleaned, absolute form of p, so a ".." segment or a
-// relative path cannot forge a match against a cleaned candidate.
-func cleanAbs(p string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
-	}
-	return filepath.Clean(p)
-}
-
-// withinBasePath reports whether filePath resolves inside s.basePath.
-func (s *fileSystemSerdes) withinBasePath(filePath string) bool {
-	rel, err := filepath.Rel(cleanAbs(s.basePath), cleanAbs(filePath))
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// isContentAddressedPath reports whether filePath is the content-addressed
-// path of contents.
-func (s *fileSystemSerdes) isContentAddressedPath(filePath string, contents []byte) bool {
-	return cleanAbs(s.filePathFor(SerdesContext{}, contents)) == cleanAbs(filePath)
-}
-
 // writeFile writes valueJSON to a file under basePath and returns the
 // file path. The location comes from filePathFor.
 func (s *fileSystemSerdes) writeFile(meta SerdesContext, valueJSON []byte) (string, error) {
-	filePath := s.filePathFor(meta, valueJSON)
+	if meta.DurableExecutionArn == "" || meta.OperationID == "" {
+		return "", errors.New("durable: filesystem serdes: writing a file needs an execution ARN and an operation ID")
+	}
+	filePath := s.filePathFor(meta)
 	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
 		return "", fmt.Errorf("durable: filesystem serdes: create dir: %w", err)
 	}
@@ -274,14 +240,9 @@ func (s *fileSystemSerdes) writeFile(meta SerdesContext, valueJSON []byte) (stri
 	return filePath, nil
 }
 
-// filePathFor returns the file path for a value. With an execution ARN and
-// an operation ID, the configured PathEncoding decides the layout. Otherwise
-// the path is derived from a hash of valueJSON, whatever the PathEncoding is.
-func (s *fileSystemSerdes) filePathFor(meta SerdesContext, valueJSON []byte) string {
-	if meta.DurableExecutionArn == "" || meta.OperationID == "" {
-		hash := sha256.Sum256(valueJSON)
-		return filepath.Join(s.basePath, hex.EncodeToString(hash[:16]), hex.EncodeToString(hash[16:])+".json")
-	}
+// filePathFor returns the file path for an operation; the configured
+// PathEncoding decides the layout.
+func (s *fileSystemSerdes) filePathFor(meta SerdesContext) string {
 	if s.config.PathEncoding == FileSystemPathEncodingHash {
 		arnSum := sha256.Sum256([]byte(meta.DurableExecutionArn))
 		return filepath.Join(s.basePath, hex.EncodeToString(arnSum[:16]), escapePathSegment(meta.OperationID)+".json")

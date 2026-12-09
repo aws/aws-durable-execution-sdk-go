@@ -598,8 +598,9 @@ no release of it exists.
 This is a breaking change. `Unmarshal` no longer reads the path in the
 checkpoint envelope. It builds the operation's file path from the base path,
 the execution ARN, the operation ID and the configured `PathEncoding`, and
-reads that file. With no operation context, it reads a hash-of-content file
-under the base path.
+reads that file. `Marshal` and `Unmarshal` return an error when a file is
+needed and the context has no execution ARN or operation ID. Before, a
+file named by a hash of the content was used.
 
 - A path in the envelope that names another execution's file, another
   operation's file, or a file outside the base path is ignored.
