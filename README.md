@@ -1452,10 +1452,13 @@ release. It comprises `durable.RetryDecision.Pause`,
 The `durable.AtLeastOnceAsync` step semantics value is experimental as
 well. Each of these carries an `EXPERIMENTAL` marker in its documentation.
 
-The telemetry and analysis modules stay below v1. So any release of either
-module may make incompatible changes, and for telemetry that includes its
-record schema. Each telemetry release requires the SDK version it was
-released with.
+The telemetry module follows semantic versioning from `telemetry/v1.0.0`.
+Its API and its record schema are stable. An incompatible change to either
+needs a new major version. The record's `schemaVersion` stays `"1.0"`. Each
+telemetry release requires the SDK version it was released with.
+
+The analysis module stays below v1. So any release of it may make
+incompatible changes.
 
 [docs/release-notes.md](docs/release-notes.md) records the changes in each
 release, including every change to the plugin API.
