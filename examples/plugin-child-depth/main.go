@@ -1,8 +1,6 @@
 // Command plugin-child-depth demonstrates
 // [durable.WithPluginChildOperationsDepth], which bounds how deep in the
-// operation tree the operations reported to plugins lie. Both
-// WithPluginChildOperationsDepth and the plugin API are experimental and
-// may change in a future release.
+// operation tree the operations reported to plugins lie.
 //
 // The handler runs a step, a child context holding two steps, and a final
 // step. The plugin records every operation it is told has ended. With a

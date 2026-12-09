@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -408,7 +409,7 @@ func TestOperationLifecycleChildContextStartBeforeWrap(t *testing.T) {
 	if len(order) != 2 || order[0] != "start" || order[1] != "wrap" {
 		t.Fatalf("order = %v, want [start wrap]", order)
 	}
-	if wrapInfo != startInfo {
+	if !reflect.DeepEqual(wrapInfo, startInfo) {
 		t.Errorf("wrap info = %+v, want the start info %+v", wrapInfo, startInfo)
 	}
 	if startInfo.ID != hashID("1") || startInfo.Status != PluginOperationStarted || startInfo.IsReplay || startInfo.StartTimestamp.IsZero() {

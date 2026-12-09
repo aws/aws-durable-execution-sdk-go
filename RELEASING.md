@@ -62,16 +62,19 @@ users off a broken version, add a
 to the module's `go.mod` in the next release.
 
 Before a minor or patch release of the SDK, check for incompatible API
-changes. `gorelease` lists the API differences from a released version.
-It needs Go 1.26 or later.
+changes. `gorelease` lists the API differences from a released version,
+which is its base. Use the latest SDK release as the base, for example
+`v1.0.0`. `gorelease` needs Go 1.26 or later.
 
 ```console
 go run golang.org/x/exp/cmd/gorelease@latest -base=v1.0.0
 ```
 
-`gorelease` reports a change to the experimental plugin API as
-incompatible. The compatibility promise allows such a change in a minor
-release. Any other incompatible change needs a new major version.
+`gorelease` reports a change to an experimental API as incompatible. The
+compatibility promise allows such a change in a minor release. An API that
+is experimental in the base may differ from the base, including in the
+release that makes the API stable. Any other incompatible change needs a
+new major version.
 
 ## Releasing the SDK
 
@@ -194,8 +197,8 @@ problem and release the next version.
 `docs/release-notes.md` records the changes under a heading for each SDK
 release. Write the notes of a GitHub Release from those entries. Each
 GitHub Release covers one module, so its notes list only that module's
-changes. Name every change to the experimental plugin API, because a
-minor release may break it. When an SDK release changes the plugin API,
+changes. Name every change to an experimental API, because a minor
+release may break it. When an SDK release changes the plugin API,
 its notes also name the telemetry version that supports the change.
 Release that telemetry version right after the SDK.
 

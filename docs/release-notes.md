@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Changed: the plugin API is stable
+
+The plugin API is no longer experimental. The compatibility promise of the
+module's v1 releases covers it from this release on. It closes issue #56.
+
+Other entries in this release call the plugin API experimental. They
+describe changes made before this one. Those changes are part of the stable
+API.
+
+- The plugin API comprises `Plugin`, `PluginFactory`, `PluginFactoryFunc`,
+  `PluginRegistration`, `RegisteredPluginFactory`, `WithPlugins`,
+  `WithPluginChildOperationsDepth`, the hook info types, and the
+  `PluginInvocationStatus`, `PluginOperationStatus`, and
+  `PluginAttemptOutcome` types and constants.
+- None of these carries an `EXPERIMENTAL` marker now.
+- A minor release may add hook fields to `Plugin`, fields to the hook info
+  types and to `PluginRegistration`, and status and outcome constants. So
+  construct these structs with keyed fields, and tolerate status and
+  outcome values you do not know.
+- The step pause API and `AtLeastOnceAsync` stay experimental.
+- The telemetry module stays below v1.
+
+### Changed: the plugin structs reject unkeyed literals and comparison
+
+This is a breaking change to `Plugin`, `InvocationHookInfo`,
+`InvocationEndHookInfo`, `OperationHookInfo`, `AttemptHookInfo`,
+`AttemptEndHookInfo`, and `OperationChangeHookInfo`. Each now begins with
+the blank `[0]func()` field that `PluginRegistration` and the SDK's
+configuration structs have. The field lets a later minor release add a
+field of any type without breaking user code. The Struct Literals section
+of the `durable` package documentation lists its effects.
+
+- An unkeyed literal of one of these structs no longer compiles outside the
+  SDK. Use keyed fields.
+- `OperationHookInfo`, `AttemptHookInfo`, and `AttemptEndHookInfo` are no
+  longer comparable. So `==`, `!=`, and use as a map key no longer compile.
+  Compare the fields you need, or use `reflect.DeepEqual`. The other four
+  structs were not comparable before.
+- The hooks fire as before, with the same field values. Two outputs
+  change: the fmt verbs `%v` and `%+v` print the blank field, and `reflect`
+  reports one more field.
+
 ### Changed: the telemetry plugin calls each exporter one call at a time
 
 This is a breaking change to the `telemetry.Flusher` interface and to the

@@ -13,29 +13,13 @@ import (
 	"time"
 )
 
-// Plugin is an EXPERIMENTAL instrumentation plugin that observes the
-// lifecycle events of one durable execution invocation. Plugins implement
-// only the hooks they need by setting non-nil function fields; nil fields
-// are skipped with zero overhead. A Plugin is not registered directly: a
+// Plugin is an instrumentation plugin that observes the lifecycle events
+// of one durable execution invocation. Plugins implement only the hooks
+// they need by setting non-nil function fields; nil fields are skipped
+// with zero overhead. A Plugin is not registered directly: a
 // [PluginFactory] registered with [WithPlugins] returns one Plugin per
 // invocation, and that Plugin serves that invocation alone. Construct a
 // Plugin with keyed fields: a minor release may add hook fields.
-//
-// # Experimental
-//
-// The plugin API is experimental. It comprises this type, [PluginFactory],
-// [PluginFactoryFunc], [PluginRegistration], [RegisteredPluginFactory],
-// [WithPlugins],
-// [WithPluginChildOperationsDepth], the hook info types
-// ([InvocationHookInfo], [InvocationEndHookInfo], [OperationHookInfo],
-// [AttemptHookInfo], [AttemptEndHookInfo], [OperationChangeHookInfo]), and
-// the [PluginInvocationStatus], [PluginOperationStatus], and
-// [PluginAttemptOutcome] constants. Any of it may change or be removed in a
-// minor release. It is the one exception to the compatibility promise of
-// the module's v1 releases. Construct Plugin and the hook info types
-// with keyed fields, because fields may be added, and tolerate status and
-// outcome values you do not know. The release notes record each change to
-// the plugin API.
 //
 // # Dispatch
 //
@@ -189,10 +173,9 @@ import (
 // of this work. The Operations map of [InvocationHookInfo] is different.
 // The SDK builds it whenever a [PluginFactory] is registered, because the
 // factory receives the map before any plugin exists.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type Plugin struct {
+	_ [0]func()
+
 	// OnInvocationStart is called once at the start of each Lambda
 	// invocation of the execution, before the user handler runs. It is
 	// the first hook of the invocation: it fires before WrapInvocation
@@ -450,10 +433,9 @@ type Plugin struct {
 
 // InvocationHookInfo carries context for invocation-level hooks. A minor
 // release may add fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type InvocationHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn      string
 	IsFirstInvocation bool
 
@@ -501,10 +483,9 @@ type InvocationHookInfo struct {
 
 // InvocationEndHookInfo carries context for the OnInvocationEnd hook. A
 // minor release may add fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type InvocationEndHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 	Status       PluginInvocationStatus
 
@@ -549,19 +530,15 @@ type InvocationEndHookInfo struct {
 }
 
 // PluginInvocationStatus is the invocation outcome visible to plugins.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginInvocationStatus string
 
 // Invocation status constants for plugin hooks.
 //
 // Succeeded and Failed are terminal: the execution has finished and no
 // further invocation follows. Pending and Retrying both mean the execution
-// continues in a later invocation; they differ in why this one ended.
-//
-// EXPERIMENTAL: these constants are experimental and may be changed or
-// removed in future releases.
+// continues in a later invocation; they differ in why this one ended. A
+// later release may add constants; a plugin that switches on the status
+// should tolerate values it does not know.
 const (
 	// PluginInvocationSucceeded reports that the handler returned a result
 	// and the execution has succeeded. ExecutionResult carries the result.
@@ -595,10 +572,9 @@ const (
 
 // OperationHookInfo carries context for operation-level hooks. A minor
 // release may add fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type OperationHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 
 	// ID is the operation's wire ID: the ID the checkpoint carries, the key
@@ -691,17 +667,11 @@ type OperationHookInfo struct {
 
 // PluginOperationStatus is an operation's lifecycle status visible to
 // plugins.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginOperationStatus string
 
 // Operation status constants for plugin hooks. A later release may add
 // constants; a plugin that switches on the status should tolerate values
 // it does not know.
-//
-// EXPERIMENTAL: these constants are experimental and may be changed or
-// removed in future releases.
 const (
 	PluginOperationStarted   PluginOperationStatus = "STARTED"
 	PluginOperationReady     PluginOperationStatus = "READY"
@@ -715,20 +685,18 @@ const (
 
 // AttemptHookInfo carries context for attempt-level hooks. A minor release
 // may add fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type AttemptHookInfo struct {
+	_ [0]func()
+
 	OperationHookInfo
 	Attempt int
 }
 
 // AttemptEndHookInfo carries context for the OnOperationAttemptEnd hook. A
 // minor release may add fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type AttemptEndHookInfo struct {
+	_ [0]func()
+
 	OperationHookInfo
 	Attempt int
 	Outcome PluginAttemptOutcome
@@ -736,15 +704,11 @@ type AttemptEndHookInfo struct {
 }
 
 // PluginAttemptOutcome is the result of an operation attempt.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginAttemptOutcome string
 
-// Attempt outcome constants for plugin hooks.
-//
-// EXPERIMENTAL: these constants are experimental and may be changed or
-// removed in future releases.
+// Attempt outcome constants for plugin hooks. A later release may add
+// constants; a plugin that switches on the outcome should tolerate values
+// it does not know.
 const (
 	PluginAttemptSucceeded PluginAttemptOutcome = "SUCCEEDED"
 	PluginAttemptFailed    PluginAttemptOutcome = "FAILED"
@@ -754,10 +718,9 @@ const (
 // operations whose status one checkpoint response changed, and every
 // operation known once that response was applied. A minor release may add
 // fields; construct it with keyed fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type OperationChangeHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 
 	// UpdatedOperations contains the operations whose status the
@@ -789,9 +752,6 @@ type OperationChangeHookInfo struct {
 // read once at program start. Factories may implement
 // [RegisteredPluginFactory] to declare diagnostic names and exclusive groups.
 // Invalid registration metadata also panics at construction.
-//
-// EXPERIMENTAL: this function is experimental and may be changed or removed
-// in future releases.
 func WithPlugins(factories ...PluginFactory) HandlerOption {
 	return handlerOptionFunc(func(o *handlerOptions) {
 		o.pluginFactories = append(o.pluginFactories, factories...)
@@ -866,9 +826,6 @@ func WithPlugins(factories ...PluginFactory) HandlerOption {
 //	}
 //
 //	func main() { durable.Start(handler, durable.WithPlugins(auditFactory{exporter: newExporter()})) }
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginFactory interface {
 	CreatePlugin(ctx context.Context, info InvocationHookInfo) (*Plugin, error)
 }
@@ -876,9 +833,6 @@ type PluginFactory interface {
 // PluginRegistration is optional metadata a factory declares through
 // [RegisteredPluginFactory]. Construct it with keyed fields: a minor release
 // may add fields.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginRegistration struct {
 	_ [0]func()
 
@@ -900,9 +854,6 @@ type PluginRegistration struct {
 // RegisteredPluginFactory is implemented by a factory that declares
 // registration metadata. The SDK discovers it by type assertion, so a
 // factory that does not implement it needs no metadata.
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type RegisteredPluginFactory interface {
 	PluginFactory
 
@@ -920,9 +871,6 @@ type RegisteredPluginFactory interface {
 //	durable.WithPlugins(durable.PluginFactoryFunc(func(_ context.Context, info durable.InvocationHookInfo) (*durable.Plugin, error) {
 //		return &durable.Plugin{OnInvocationEnd: logOutcome}, nil
 //	}))
-//
-// EXPERIMENTAL: this type is experimental and may be changed or removed in
-// future releases.
 type PluginFactoryFunc func(ctx context.Context, info InvocationHookInfo) (*Plugin, error)
 
 // CreatePlugin calls f(ctx, info).
@@ -959,9 +907,6 @@ func (f PluginFactoryFunc) CreatePlugin(ctx context.Context, info InvocationHook
 //
 // The default reports every depth. depth must not be negative; [Wrap] and
 // [Start] panic on a negative value.
-//
-// EXPERIMENTAL: this function is experimental and may be changed or removed
-// in future releases.
 func WithPluginChildOperationsDepth(depth int) HandlerOption {
 	return handlerOptionFunc(func(o *handlerOptions) {
 		o.pluginChildDepth = depth
