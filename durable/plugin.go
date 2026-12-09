@@ -174,6 +174,8 @@ import (
 // The SDK builds it whenever a [PluginFactory] is registered, because the
 // factory receives the map before any plugin exists.
 type Plugin struct {
+	_ [0]func()
+
 	// OnInvocationStart is called once at the start of each Lambda
 	// invocation of the execution, before the user handler runs. It is
 	// the first hook of the invocation: it fires before WrapInvocation
@@ -432,6 +434,8 @@ type Plugin struct {
 // InvocationHookInfo carries context for invocation-level hooks. A minor
 // release may add fields; construct it with keyed fields.
 type InvocationHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn      string
 	IsFirstInvocation bool
 
@@ -480,6 +484,8 @@ type InvocationHookInfo struct {
 // InvocationEndHookInfo carries context for the OnInvocationEnd hook. A
 // minor release may add fields; construct it with keyed fields.
 type InvocationEndHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 	Status       PluginInvocationStatus
 
@@ -567,6 +573,8 @@ const (
 // OperationHookInfo carries context for operation-level hooks. A minor
 // release may add fields; construct it with keyed fields.
 type OperationHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 
 	// ID is the operation's wire ID: the ID the checkpoint carries, the key
@@ -678,6 +686,8 @@ const (
 // AttemptHookInfo carries context for attempt-level hooks. A minor release
 // may add fields; construct it with keyed fields.
 type AttemptHookInfo struct {
+	_ [0]func()
+
 	OperationHookInfo
 	Attempt int
 }
@@ -685,6 +695,8 @@ type AttemptHookInfo struct {
 // AttemptEndHookInfo carries context for the OnOperationAttemptEnd hook. A
 // minor release may add fields; construct it with keyed fields.
 type AttemptEndHookInfo struct {
+	_ [0]func()
+
 	OperationHookInfo
 	Attempt int
 	Outcome PluginAttemptOutcome
@@ -707,6 +719,8 @@ const (
 // operation known once that response was applied. A minor release may add
 // fields; construct it with keyed fields.
 type OperationChangeHookInfo struct {
+	_ [0]func()
+
 	ExecutionArn string
 
 	// UpdatedOperations contains the operations whose status the

@@ -37,7 +37,13 @@ func main() {
 	_ = durable.WaitConfig[int]{[0]func(){}, 60, 0, 0, 0, "", nil}  // want "implicit assignment to unexported field _ in struct literal"
 	_ = durable.SerdesConfig{[0]func(){}, nil, nil}                   // want "implicit assignment to unexported field _ in struct literal"
 	_ = durable.PluginRegistration{[0]func(){}, "factory", []string{"views"}} // want "implicit assignment to unexported field _ in struct literal"
+	_ = durable.AttemptHookInfo{[0]func(){}, durable.OperationHookInfo{}, 1} // want "implicit assignment to unexported field _ in struct literal"
+	_ = durable.AttemptEndHookInfo{[0]func(){}, durable.OperationHookInfo{}, 1, "", nil} // want "implicit assignment to unexported field _ in struct literal"
+	_ = durable.OperationChangeHookInfo{[0]func(){}, "arn", nil, nil} // want "implicit assignment to unexported field _ in struct literal"
 	_ = durable.PluginRegistration{Name: "factory", ExclusiveGroups: []string{"views"}}
+	_ = durable.AttemptHookInfo{OperationHookInfo: durable.OperationHookInfo{ID: "id"}, Attempt: 1}
+	_ = durable.AttemptEndHookInfo{Attempt: 1}
+	_ = durable.OperationChangeHookInfo{ExecutionArn: "arn"}
 	_ = durable.Branch[string]{Name: "name"}
 	_ = durable.RetryConfig{MaxAttempts: 3}
 	_ = durable.LinearRetryConfig{MaxAttempts: 6}
@@ -80,7 +86,10 @@ func TestUnkeyedLiteralFailsToCompile(t *testing.T) {
 	writeFixtureFile(t, filepath.Join(dir, "go.sum"), goSum)
 	writeFixtureFile(t, filepath.Join(dir, "main.go"), []byte(unkeyedLiteralFixture))
 
-	cmd := exec.Command(goBin, "build", "-o", os.DevNull, ".")
+	// The compiler stops after ten errors by default. The fixture holds
+	// more failing lines than that, and a line it never reported would
+	// fail this test. So -e asks the compiler to report every error.
+	cmd := exec.Command(goBin, "build", "-gcflags=-e", "-o", os.DevNull, ".")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod", "GOTOOLCHAIN=local")
 	out, runErr := cmd.CombinedOutput()
@@ -163,6 +172,13 @@ func parseDiagnosticLines(out []byte) map[int]string {
 // one is free.
 func TestGuardedStructsHaveLeadingBlankField(t *testing.T) {
 	types := []reflect.Type{
+		reflect.TypeFor[durable.Plugin](),
+		reflect.TypeFor[durable.InvocationHookInfo](),
+		reflect.TypeFor[durable.InvocationEndHookInfo](),
+		reflect.TypeFor[durable.OperationHookInfo](),
+		reflect.TypeFor[durable.AttemptHookInfo](),
+		reflect.TypeFor[durable.AttemptEndHookInfo](),
+		reflect.TypeFor[durable.OperationChangeHookInfo](),
 		reflect.TypeFor[durable.PluginRegistration](),
 		reflect.TypeFor[durable.RetryConfig](),
 		reflect.TypeFor[durable.LinearRetryConfig](),

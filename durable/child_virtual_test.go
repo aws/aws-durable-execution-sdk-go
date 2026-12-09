@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -568,7 +569,7 @@ func TestVirtualChildStartBeforeWrap(t *testing.T) {
 			}
 			wantWrap := startInfo
 			wantWrap.IsReplay = false
-			if wrapInfo != wantWrap {
+			if !reflect.DeepEqual(wrapInfo, wantWrap) {
 				t.Errorf("wrap info = %+v, want the start info with IsReplay false: %+v", wrapInfo, wantWrap)
 			}
 			if seen != "from-wrap" {
