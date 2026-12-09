@@ -548,6 +548,185 @@ Supports Basic auth (Username/Password) or Bearer token authentication.
 
 Size limit: 10 MB (configurable via `MaxSizeBytes`).
 
+### Elastic
+
+Indexes records as documents in Elastic Cloud Hosted, Elastic Cloud
+Serverless, or self-managed Elasticsearch via HTTP POST to the Index API.
+It does not use AWS SigV4.
+
+```go
+exporter := &telemetry.ElasticExporter{
+    Endpoint:  "https://my-deployment.es.us-west-2.aws.elastic-cloud.com",
+    IndexName: "durable-execution-telemetry", // default
+    APIKey:    "<encoded value from POST /_security/api_key>",
+}
+```
+
+`APIKey` is Elastic's base64-encoded `id:api_key` value (the `encoded` field)
+and is sent as `Authorization: ApiKey <value>`. For self-managed clusters, set
+`Username` and `Password` for HTTP Basic auth instead. `APIKey` takes
+precedence when both are set. `Export` returns an error before any request
+unless `APIKey` is set or both `Username` and `Password` are non-empty.
+
+`Endpoint` must be a valid `http://` or `https://` URL. `IndexName` must be a
+literal index or alias name without `/`, `?`, or `#`. `MaxSizeBytes` must be
+positive; zero uses the default 10 MB.
+
+Like the OpenSearch exporter, it POSTs to `{endpoint}/{index}/_doc`, so Elastic
+assigns the document ID and each export appends a new document. It does not
+overwrite an earlier export for the same execution; aggregate by `executionArn`
+when querying. The exporter does not create indexes, templates or lifecycle
+policies, and does not retry or batch.
+
+`Timeout` bounds a single request and defaults to 10 seconds when `Client` is
+nil. An injected `Client` keeps its own timeout and `Timeout` is ignored.
+
+**An index template is required before the first export.** `input`, `output`
+and `operations[].result` hold arbitrary JSON. With dynamic mapping,
+Elasticsearch fixes each field's type from its first value. A later record
+whose value has another type (string, object or number), or two operation
+results of different types in one record, is rejected with a 400 error and
+dropped. Create this template first. It sets `"dynamic": false`, maps the known
+scalar fields explicitly, and keeps unmapped fields such as `input`, `output`
+and `operations[].result` in `_source` without indexing them, so their type can
+vary:
+
+```
+PUT _index_template/durable-execution-telemetry
+{
+  "index_patterns": [
+    "durable-execution-telemetry*"
+  ],
+  "priority": 100,
+  "template": {
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "recordType": {
+          "type": "keyword"
+        },
+        "schemaVersion": {
+          "type": "keyword"
+        },
+        "emittedAt": {
+          "type": "date"
+        },
+        "executionArn": {
+          "type": "keyword"
+        },
+        "executionName": {
+          "type": "keyword"
+        },
+        "functionName": {
+          "type": "keyword"
+        },
+        "functionQualifier": {
+          "type": "keyword"
+        },
+        "region": {
+          "type": "keyword"
+        },
+        "accountId": {
+          "type": "keyword"
+        },
+        "status": {
+          "type": "keyword"
+        },
+        "startTime": {
+          "type": "date"
+        },
+        "endTime": {
+          "type": "date"
+        },
+        "durationMs": {
+          "type": "long"
+        },
+        "error": {
+          "properties": {
+            "type": {
+              "type": "keyword",
+              "ignore_above": 8191
+            },
+            "message": {
+              "type": "text"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "operations": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "type": {
+              "type": "keyword"
+            },
+            "subType": {
+              "type": "keyword"
+            },
+            "parentId": {
+              "type": "keyword"
+            },
+            "status": {
+              "type": "keyword"
+            },
+            "startTime": {
+              "type": "date"
+            },
+            "endTime": {
+              "type": "date"
+            },
+            "durationMs": {
+              "type": "long"
+            },
+            "attempt": {
+              "type": "long"
+            },
+            "error": {
+              "properties": {
+                "type": {
+                  "type": "keyword",
+                  "ignore_above": 8191
+                },
+                "message": {
+                  "type": "text"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`error.type` and `operations[].error.type` use `ignore_above: 8191`. A longer value stays in `_source` but is not indexed, so it cannot make Elasticsearch reject the record.
+
+The template matches indexes named `durable-execution-telemetry*`. If you set
+another `IndexName`, change `index_patterns` to match it. Without this template,
+records whose `input`, `output` or operation results change type are rejected
+and dropped.
+
+With the template, `executionArn` is a `keyword` field, so exact-match queries
+and aggregations use `executionArn` directly.
+
+The API key or user needs the `index` (or `write`) privilege on the index. To
+let the first write create the index, it also needs `auto_configure` or
+`create_index`.
+
+This exporter appends records without a top-level `@timestamp`, which
+Elasticsearch data streams require. Use a regular index. A data stream works
+only with an ingest pipeline that sets `@timestamp` from `emittedAt`; that
+pipeline setup is not covered by this exporter.
+
+Size limit: 10 MB (configurable via `MaxSizeBytes`).
+
 ### Redshift
 
 Writes records to Amazon Redshift via the Redshift Data API (HTTP-based, no VPC
@@ -704,6 +883,7 @@ cases where a drop does not make the record smaller:
 | RDS/Aurora | 1 MB |
 | S3 | 5 MB |
 | OpenSearch | 10 MB |
+| Elastic | 10 MB |
 
 All limits are configurable via the exporter's `MaxSizeBytes` field.
 
