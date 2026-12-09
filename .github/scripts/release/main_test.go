@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -193,6 +194,64 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
+func TestParseTag(t *testing.T) {
+	tests := []struct {
+		tag  string
+		want release
+	}{
+		{"v0.1.0", release{".", "v0.1.0"}},
+		{"v1.0.0", release{".", "v1.0.0"}},
+		{"telemetry/v0.1.0", release{"telemetry", "v0.1.0"}},
+		{"telemetry/v1.0.0", release{"telemetry", "v1.0.0"}},
+		{"telemetry/v1.1.0-rc.1", release{"telemetry", "v1.1.0-rc.1"}},
+		{"analysis/v0.1.0", release{"analysis", "v0.1.0"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tag, func(t *testing.T) {
+			got, err := parseTag(tt.tag)
+			if err != nil || got != tt.want {
+				t.Fatalf("parseTag(%q) = %v, %v; want %v, nil", tt.tag, got, err, tt.want)
+			}
+			if got.tag() != tt.tag {
+				t.Errorf("tag() = %q, want %q", got.tag(), tt.tag)
+			}
+		})
+	}
+}
+
+// TestMajorRule checks the major versions that each module releases at.
+// "newmodule" stands for a module that stableModules does not list.
+func TestMajorRule(t *testing.T) {
+	tests := []struct {
+		dir   string
+		major int
+		want  string // part of the error; "" when the rule accepts the version
+	}{
+		{".", 0, ""},
+		{".", 1, ""},
+		{".", 2, "a v2 or later release of the SDK needs a new module path"},
+		{"telemetry", 0, ""},
+		{"telemetry", 1, ""},
+		{"telemetry", 2, "a v2 or later release of telemetry needs a new module path"},
+		{"analysis", 0, ""},
+		{"analysis", 1, "analysis stays below v1"},
+		{"analysis", 2, "analysis stays below v1"},
+		{"newmodule", 0, ""},
+		{"newmodule", 1, "newmodule stays below v1"},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/v%d", tt.dir, tt.major), func(t *testing.T) {
+			err := majorRule(tt.dir, tt.major)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatalf("majorRule(%q, %d) = %v, want nil", tt.dir, tt.major, err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("majorRule(%q, %d) = %v, want an error that contains %q", tt.dir, tt.major, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPrepareRefuses(t *testing.T) {
 	tests := []struct {
 		arg  string
@@ -206,7 +265,9 @@ func TestPrepareRefuses(t *testing.T) {
 		{"v1.0.0+build.1", "does not have the form"},
 		{"v2.0.0", "needs a new module path"},
 		{"telemetry/v0.1.0", "only an SDK release needs preparing"},
-		{"telemetry/v1.0.0", "telemetry stays below v1"},
+		{"telemetry/v1.0.0", "only an SDK release needs preparing"},
+		{"telemetry/v2.0.0", "a v2 or later release of telemetry needs a new module path"},
+		{"analysis/v1.0.0", "analysis stays below v1"},
 		{"examples/v0.1.0", `"examples" is not a published module`},
 	}
 	for _, tt := range tests {
