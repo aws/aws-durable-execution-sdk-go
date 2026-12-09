@@ -809,3 +809,27 @@ func encName(enc FileSystemPathEncoding) string {
 	}
 	return "URI"
 }
+
+func TestFileSystemSerdesHashLayoutEscapesOperationID(t *testing.T) {
+	dir := t.TempDir()
+	s := NewFileSystemSerdes(dir, FileSystemSerdesConfig{PathEncoding: FileSystemPathEncodingHash})
+	meta := SerdesContext{DurableExecutionArn: testExecutionArn, OperationID: "../../x"}
+	data, err := s.Marshal(context.Background(), meta, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env fsEnvelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Dir(filepath.Dir(env.File)); got != dir {
+		t.Errorf("file %q is not two levels under %q", env.File, dir)
+	}
+}
+
+func TestFileSystemSerdesWithinBasePathRoot(t *testing.T) {
+	s := &fileSystemSerdes{basePath: "/"}
+	if !s.withinBasePath("/a/b.json") {
+		t.Error("/a/b.json should be inside base path /")
+	}
+}

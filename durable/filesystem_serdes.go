@@ -251,7 +251,8 @@ func cleanAbs(p string) string {
 
 // withinBasePath reports whether filePath resolves inside s.basePath.
 func (s *fileSystemSerdes) withinBasePath(filePath string) bool {
-	return strings.HasPrefix(cleanAbs(filePath), cleanAbs(s.basePath)+string(filepath.Separator))
+	rel, err := filepath.Rel(cleanAbs(s.basePath), cleanAbs(filePath))
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // isContentAddressedPath reports whether filePath is the content-addressed
@@ -283,7 +284,7 @@ func (s *fileSystemSerdes) filePathFor(meta SerdesContext, valueJSON []byte) str
 	}
 	if s.config.PathEncoding == FileSystemPathEncodingHash {
 		arnSum := sha256.Sum256([]byte(meta.DurableExecutionArn))
-		return filepath.Join(s.basePath, hex.EncodeToString(arnSum[:16]), meta.OperationID+".json")
+		return filepath.Join(s.basePath, hex.EncodeToString(arnSum[:16]), escapePathSegment(meta.OperationID)+".json")
 	}
 	return filepath.Join(readableExecutionDir(s.basePath, meta.DurableExecutionArn),
 		escapePathSegment(meta.OperationID)+".json")
