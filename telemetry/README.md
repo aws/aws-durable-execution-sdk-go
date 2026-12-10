@@ -5,9 +5,10 @@ snapshot records to configurable destinations as durable workflows run, complete
 or fail. Records capture execution metadata, timing, operation details, and
 content fields (inputs, outputs, errors) for diagnostics and monitoring.
 
-> This module's versions stay below v1. Any release may change the
-> `telemetry` package API and the record schema. See Versioning in the
-> [root README](../README.md#versioning).
+> This module follows semantic versioning from `telemetry/v1.0.0`. The
+> `telemetry` package API and the record schema are stable. An
+> incompatible change to either needs a new major version. See Versioning
+> in the [root README](../README.md#versioning).
 
 ## Installation
 

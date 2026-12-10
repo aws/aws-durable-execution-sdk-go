@@ -49,7 +49,7 @@ The repository holds several Go modules:
 | Path | Module | Description |
 |------|--------|-------------|
 | `durable/` | root (published) | Core SDK: handler, context, checkpoint, futures, operations |
-| `telemetry/` | `telemetry` (published) | Observability plugin; versions below v1 |
+| `telemetry/` | `telemetry` (published) | Observability plugin; stable from `telemetry/v1.0.0` |
 | `analysis/` | `analysis` (published) | `durablelint` static analyzer for determinism rules; versions below v1 |
 | `conformance/` | `conformance` (internal) | Conformance test handlers for cross-SDK validation |
 | `conformance-telemetry/` | `conformance-telemetry` (internal) | Conformance test handlers for the Durable Execution Telemetry suite |

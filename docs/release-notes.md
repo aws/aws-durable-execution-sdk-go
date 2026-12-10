@@ -22,7 +22,25 @@ API.
   construct these structs with keyed fields, and tolerate status and
   outcome values you do not know.
 - The step pause API and `AtLeastOnceAsync` stay experimental.
-- The telemetry module stays below v1.
+
+### Changed: the telemetry module is stable
+
+The telemetry module can now release at v1. Its first stable release is
+`telemetry/v1.0.0`. From that release on, the module follows semantic
+versioning.
+
+Other entries in this release call the telemetry record schema or a
+telemetry API experimental. They describe changes made before this one.
+Those changes are part of the stable module.
+
+- The `telemetry` package API and the record schema are stable. An
+  incompatible change to either needs a new major version.
+- The record's `schemaVersion` stays `"1.0"`.
+- The `telemetry` package documentation carries no `EXPERIMENTAL` notice
+  now.
+- The release tool accepts `telemetry/v1.X.Y` tags. It refuses
+  `telemetry/v2.0.0` and later.
+- The analysis module stays below v1.
 
 ### Changed: the plugin structs reject unkeyed literals and comparison
 

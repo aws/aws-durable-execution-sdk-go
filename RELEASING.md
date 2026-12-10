@@ -18,7 +18,7 @@ creates its tag, and from then on every user can fetch that version.
 
 The go command requires the leading `v` of each version. The tag of a
 module in a subdirectory starts with the directory, as in
-`telemetry/v0.1.0` ([Go modules reference](https://go.dev/ref/mod#vcs-version)).
+`telemetry/v1.0.0` ([Go modules reference](https://go.dev/ref/mod#vcs-version)).
 The `conformance`, `conformance-telemetry`, and `examples` modules exist
 only for this repository's tests, so they are never released.
 
@@ -30,12 +30,12 @@ same commit, create two GitHub Releases.
 The README's [Versioning](README.md#versioning) section states what each
 release promises to users. These rules follow from it:
 
-- The SDK is at v1. A v2 would need a new module path, ending in `/v2`,
-  which the release tool does not set up.
+- The SDK and telemetry release at v1. A v2 of either would need a new
+  module path, ending in `/v2`, which the release tool does not set up.
+  So the tool refuses v2 or later for them.
 - A release never lowers the version. `prepare` refuses a version below
   `durable.Version`, such as v1.1.0 or v1.2.0-rc.1 after 1.2.0.
-- telemetry and analysis stay below v1. The release tool refuses v1 or
-  later for them.
+- analysis stays below v1. The release tool refuses v1 or later for it.
 - A version has the form `vX.Y.Z`, optionally followed by `-alpha`,
   `-beta`, or `-rc` and an optional `.N`, as in `v1.2.0` and
   `v1.2.0-rc.1`. The release tool refuses other forms, such as
@@ -142,7 +142,7 @@ so the SDK version must be released first. Before you create a telemetry
 release, run `check` on the commit, as for the SDK:
 
 ```console
-go run -C .github/scripts/release . check telemetry/v0.2.0
+go run -C .github/scripts/release . check telemetry/v1.1.0
 ```
 
 The command builds telemetry from the checkout against the released SDK
@@ -151,7 +151,7 @@ is not released yet. The go command fetches the SDK version as it is
 configured to, through `GOPROXY` or from the module cache.
 
 Then create the GitHub Release as for the SDK, with the tag
-`telemetry/v0.2.0`. Clear **Set as the latest release**, so that the
+`telemetry/v1.1.0`. Clear **Set as the latest release**, so that the
 repository's latest release stays an SDK release. With the GitHub CLI,
 add `--latest=false`.
 

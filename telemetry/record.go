@@ -3,9 +3,9 @@
 // telemetry records that capture execution snapshots for diagnostics and
 // monitoring.
 //
-// This package is EXPERIMENTAL. The telemetry module stays at major
-// version 0. Any release may change this package's API and its record
-// schema.
+// The telemetry module follows semantic versioning from telemetry/v1.0.0.
+// This package's API and its record schema are stable. An incompatible
+// change to either needs a new major version. [SchemaVersion] stays "1.0".
 package telemetry
 
 import (
