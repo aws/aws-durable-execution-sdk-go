@@ -835,6 +835,28 @@ no release of it exists.
   `aws.` source prefix for AWS services.
 - The `insight-plugin` example is now `telemetry-exporter`.
 
+### Changed: `FileSystemSerdes.Unmarshal` reads the operation's own file
+
+This is a breaking change. `Unmarshal` no longer reads the path in the
+checkpoint envelope. It builds the operation's file path from the base path,
+the execution ARN, the operation ID and the configured `PathEncoding`, and
+reads that file. `Marshal` and `Unmarshal` return an error when a file is
+needed and the context has no execution ARN or operation ID. Before, a
+file named by a hash of the content was used.
+
+- A path in the envelope that names another execution's file, another
+  operation's file, or a file outside the base path is ignored.
+- A second `Marshal` for the same operation that writes a file overwrites
+  the first file. An earlier file envelope for that operation then reads
+  the newer value.
+- A value written under a different `PathEncoding` or base path is not
+  found. Keep both unchanged while an execution runs.
+- A callback sender that writes its own file must send `{"data": "<JSON>"}`
+  instead. A callback envelope with a `file` member fails with a read
+  error, because no file exists at the callback operation's path.
+- An `Invoke` with this serdes for both payload and result uses one path
+  for both. A result with a `file` member reads the payload file.
+
 ## v1.0.0
 
 The first release of the SDK.

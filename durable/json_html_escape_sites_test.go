@@ -105,7 +105,7 @@ func TestHandlerResultKeepsHTMLLiteral(t *testing.T) {
 // always mode.
 func TestFileSystemSerdesKeepsHTMLLiteral(t *testing.T) {
 	ctx := context.Background()
-	meta := durable.SerdesContext{}
+	meta := durable.SerdesContext{DurableExecutionArn: "arn:test", OperationID: "op-0"}
 	v := htmlValue{HTML: rawHTML}
 
 	inline := durable.NewFileSystemSerdes(t.TempDir(), durable.FileSystemSerdesConfig{
