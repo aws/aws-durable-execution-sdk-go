@@ -21,8 +21,10 @@ func TestHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deserialize result: %v", err)
 	}
-	if output["defaultFailure"] != "failed-without-retry" || output["attempts"] != float64(2) {
-		t.Errorf("result = %v, want defaultFailure failed-without-retry and attempts 2", output)
+	if output["defaultFailure"] != "failed-without-retry" ||
+		output["defaultAttempts"] != float64(1) ||
+		output["attempts"] != float64(2) {
+		t.Errorf("result = %v, want defaultFailure failed-without-retry, defaultAttempts 1, and attempts 2", output)
 	}
 
 	if op := result.Operation("no-retry-by-default"); op == nil || op.Type != "STEP" || op.Status != "FAILED" {

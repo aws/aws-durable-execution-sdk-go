@@ -18,17 +18,23 @@ var options = []durable.HandlerOption{
 }
 
 type result struct {
-	DefaultFailure string `json:"defaultFailure"`
-	Attempts       int    `json:"attempts"`
+	DefaultFailure  string `json:"defaultFailure"`
+	DefaultAttempts int    `json:"defaultAttempts"`
+	Attempts        int    `json:"attempts"`
 }
 
 func handler(ctx durable.Context, _ any) (result, error) {
 	// Uses the execution default, NoRetry. The first failure is final.
 	defaultFailure := "not-run"
+	defaultAttempts := 0
 	if _, err := durable.Step(ctx, "no-retry-by-default", func(sc durable.StepContext) (string, error) {
 		return "", fmt.Errorf("failed attempt %d", sc.Attempt())
 	}); err != nil {
 		defaultFailure = "failed-without-retry"
+		var stepErr *durable.StepError
+		if errors.As(err, &stepErr) {
+			defaultAttempts = stepErr.Attempts
+		}
 	}
 
 	// The step sets its own strategy, which wins over the default.
@@ -47,7 +53,7 @@ func handler(ctx durable.Context, _ any) (result, error) {
 		return result{}, err
 	}
 
-	return result{DefaultFailure: defaultFailure, Attempts: attempts}, nil
+	return result{DefaultFailure: defaultFailure, DefaultAttempts: defaultAttempts, Attempts: attempts}, nil
 }
 
 func main() { durable.Start(handler, options...) }

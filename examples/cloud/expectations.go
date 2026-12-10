@@ -559,7 +559,7 @@ var expectations = map[string]expectation{
 		},
 	},
 	"simple-step":                 {result: `"step completed"`},
-	"step-default-retry-strategy": {result: `{"defaultFailure":"failed-without-retry","attempts":2}`},
+	"step-default-retry-strategy": {result: `{"defaultFailure":"failed-without-retry","defaultAttempts":1,"attempts":2}`},
 	"step-default-semantics":      {result: `"order-3 confirmed"`},
 	"step-error-determinism":      {result: `{"deterministic":true,"before":{"hasError":true,"isStepErr":true,"attempts":1},"after":{"hasError":true,"isStepErr":true,"attempts":1}}`},
 	"step-with-retry":             {result: `"step succeeded"`},
