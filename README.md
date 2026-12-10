@@ -403,6 +403,28 @@ func handler(ctx durable.Context, _ any) (string, error) {
 }
 ```
 
+`WithDefaultRetryStrategy` sets the retry strategy of every step that does
+not set its own, in every context of the execution, including child
+contexts, `Map` and `Parallel` items, and the submitter step of
+`WaitForCallback`. A step's own `WithRetry` (or `WithSubmitterRetry` for
+the submitter) wins. Without the option the default stays
+`ExponentialBackoff()`. The strategy must be deterministic and safe for
+concurrent use. It does not apply to `Retry` or `WaitForCondition`, which
+take their strategies as arguments.
+
+```go
+func main() {
+	// Retries are opt-in: a step retries only when it sets WithRetry.
+	durable.Start(handler, durable.WithDefaultRetryStrategy(durable.NoRetry()))
+}
+
+func handler(ctx durable.Context, _ any) (string, error) {
+	return durable.Step(ctx, "greet", func(durable.StepContext) (string, error) {
+		return "hello", nil
+	})
+}
+```
+
 When the strategy stops, `Step` returns a `*durable.StepError` with the
 attempt count and the recorded `ErrorType` and `Message` of the last
 attempt.

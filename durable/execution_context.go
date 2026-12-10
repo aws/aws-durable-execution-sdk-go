@@ -177,6 +177,11 @@ type execContext struct {
 	// Shared by the root and all child contexts.
 	defaultStepSemantics StepSemantics
 
+	// defaultRetryStrategy is the retry strategy of a step that sets none.
+	// Set from [WithDefaultRetryStrategy]; nil selects [ExponentialBackoff].
+	// Shared by the root and all child contexts.
+	defaultRetryStrategy RetryStrategy
+
 	// combinatorObserve, when non-nil, is called by the [Any] and [Race]
 	// receive loops after each future outcome is observed. It is set only
 	// by tests, on one context before its combinators run, so that a
@@ -798,6 +803,7 @@ func (c *execContext) childWith(entityID, name string, owner goroutineOwner, mod
 		executionStartTime:   c.executionStartTime,
 		noStackTraces:        c.noStackTraces,
 		defaultStepSemantics: c.defaultStepSemantics,
+		defaultRetryStrategy: c.defaultRetryStrategy,
 		abandon:              c.abandon,
 		branchTok:            c.branchTok,
 		combinatorObserve:    c.combinatorObserve,
@@ -949,6 +955,7 @@ func (c *execContext) branchWith(owner goroutineOwner, d inheritedDefaults) *exe
 		executionStartTime:   c.executionStartTime,
 		noStackTraces:        c.noStackTraces,
 		defaultStepSemantics: c.defaultStepSemantics,
+		defaultRetryStrategy: c.defaultRetryStrategy,
 		abandon:              c.abandon,
 		branchTok:            c.branchTok,
 		combinatorObserve:    c.combinatorObserve,

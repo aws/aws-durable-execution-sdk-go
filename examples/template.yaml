@@ -109,6 +109,23 @@ Resources:
         RetentionPeriodInDays: 7
         ExecutionTimeout: 60
 
+  StepDefaultRetryStrategyFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Join
+        - ''
+        - - !Ref FunctionNamePrefix
+          - go-step-default-retry-strategy
+      CodeUri: .aws-sam/build-artifacts/step-default-retry-strategy/
+      Handler: bootstrap
+      Description: NoRetry default retry strategy with one step that sets its own retry
+      Role: !Ref ExecutionRoleArn
+      DurableConfig:
+        RetentionPeriodInDays: 7
+        ExecutionTimeout: 60
+
   StepsWithRetryFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -2873,6 +2890,9 @@ Outputs:
   StepDefaultSemanticsFunction:
     Description: Step Default Semantics Function ARN
     Value: !GetAtt StepDefaultSemanticsFunction.Arn
+  StepDefaultRetryStrategyFunction:
+    Description: Step Default Retry Strategy Function ARN
+    Value: !GetAtt StepDefaultRetryStrategyFunction.Arn
   StepsWithRetryFunction:
     Description: Steps With Retry Function ARN
     Value: !GetAtt StepsWithRetryFunction.Arn

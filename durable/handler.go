@@ -163,6 +163,23 @@ func WithDefaultStepSemantics(s StepSemantics) HandlerOption {
 	return handlerOptionFunc(func(o *handlerOptions) { o.defaultStepSemantics = s })
 }
 
+// WithDefaultRetryStrategy sets the retry strategy of every step in the
+// execution that does not set its own with [WithRetry]. It applies in
+// every context: the root context, child contexts, and the items of
+// [Map] and [Parallel]. A step's own [WithRetry] wins. The default is
+// [ExponentialBackoff].
+//
+// It also applies to the steps the SDK creates for the handler, such as
+// the submitter step of [WaitForCallback]. A [WithSubmitterRetry] on the
+// WaitForCallback wins there.
+//
+// The strategy must be deterministic, as [RetryStrategy] requires, and
+// safe for concurrent use: steps of concurrent Map items and Parallel
+// branches can consult it at the same time.
+func WithDefaultRetryStrategy(s RetryStrategy) HandlerOption {
+	return handlerOptionFunc(func(o *handlerOptions) { o.defaultRetryStrategy = s })
+}
+
 type handlerOptions struct {
 	logHandler           slog.Handler
 	replayLogMode        ReplayLogMode
@@ -172,6 +189,11 @@ type handlerOptions struct {
 	// defaultStepSemantics is the semantics of every step that sets
 	// none. Set via [WithDefaultStepSemantics].
 	defaultStepSemantics StepSemantics
+
+	// defaultRetryStrategy is the retry strategy of every step that sets
+	// none. Set via [WithDefaultRetryStrategy]. Nil selects
+	// [ExponentialBackoff].
+	defaultRetryStrategy RetryStrategy
 
 	// client overrides the lazily-built Lambda client. Set via
 	// [WithExecutionClient].
@@ -498,6 +520,7 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	ec.executionStartTime = execStartTimestamp
 	ec.noStackTraces = h.options.noStackTraces
 	ec.defaultStepSemantics = h.options.defaultStepSemantics
+	ec.defaultRetryStrategy = h.options.defaultRetryStrategy
 	cp.state = state
 	if h.options.serdes != nil || h.options.callbackDeserializer != nil {
 		d := ec.serdesDefaults()
