@@ -144,7 +144,7 @@ func NewFileSystemSerdes(basePath string, cfg ...FileSystemSerdesConfig) Serdes 
 }
 
 // fsEnvelope is the JSON envelope stored in the checkpoint. File is the
-// path of the offloaded value; Unmarshal ignores it and rebuilds the path.
+// path of the offloaded value; Unmarshal only checks that it is set and rebuilds the path.
 // Preview is present only when the value was written to a file and
 // [FileSystemSerdesConfig.GeneratePreview] returned a non-nil map; Unmarshal
 // ignores it.
