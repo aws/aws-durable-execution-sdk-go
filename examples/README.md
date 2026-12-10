@@ -23,6 +23,7 @@ Deployable example workflows demonstrating the AWS Lambda Durable Execution SDK 
 | [attempt-fallback](attempt-fallback/main.go) | Step (sequential fallback) | SUCCEEDED |
 | [interrupted-no-retry](interrupted-no-retry/main.go) | Step, AtMostOnce semantics | SUCCEEDED |
 | [step-default-semantics](step-default-semantics/main.go) | Step, WithDefaultStepSemantics, AtLeastOnceAsync, AtLeastOnce, Wait | SUCCEEDED |
+| [step-default-retry-strategy](step-default-retry-strategy/main.go) | Step, WithDefaultRetryStrategy, WithRetry, NoRetry | SUCCEEDED |
 | [step-error-determinism](step-error-determinism/main.go) | Step, error replay determinism | SUCCEEDED |
 | [retry-exhaustion](retry-exhaustion/main.go) | Step, RetryStrategy exhaustion | FAILED |
 | [retry-linear](retry-linear/main.go) | Step, MustLinearBackoff, LinearBackoff (delays 1 s, 2 s, 3 s) | SUCCEEDED |

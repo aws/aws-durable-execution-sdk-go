@@ -24,6 +24,7 @@ EXAMPLES="
   named-step
   step-with-retry
   step-default-semantics
+  step-default-retry-strategy
   steps-with-retry
   attempt-fallback
   interrupted-no-retry

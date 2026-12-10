@@ -61,8 +61,9 @@ type StepOption interface {
 	applyStep(*stepOptions)
 }
 
-// WithRetry sets the step's retry strategy. The default is
-// [ExponentialBackoff].
+// WithRetry sets the step's retry strategy. The default is the
+// [WithDefaultRetryStrategy] value of the handler, or
+// [ExponentialBackoff] when the handler sets none.
 func WithRetry(s RetryStrategy) StepOption {
 	return stepOptionFunc(func(o *stepOptions) { o.retry = s })
 }
@@ -168,7 +169,11 @@ type stepOptions struct {
 // resolveStepOptions applies opts over the defaults and resolves the
 // step's subtype. An invalid subtype is a configuration error.
 func resolveStepOptions(ec *execContext, op, name string, opts []StepOption) (stepOptions, error) {
-	options := stepOptions{retry: ExponentialBackoff(), serdes: ec.serdesDefaults().serdes, semantics: ec.defaultStepSemantics}
+	retry := ec.defaultRetryStrategy
+	if retry == nil {
+		retry = ExponentialBackoff()
+	}
+	options := stepOptions{retry: retry, serdes: ec.serdesDefaults().serdes, semantics: ec.defaultStepSemantics}
 	for _, o := range opts {
 		o.applyStep(&options)
 	}

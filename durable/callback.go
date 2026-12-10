@@ -692,7 +692,9 @@ func WithCallbackHeartbeatTimeout(d time.Duration) CallbackOption {
 
 // WithSubmitterRetry configures a retry strategy for the submitter step in
 // [WaitForCallback]. The submitter function re-executes on failure
-// according to this strategy.
+// according to this strategy. Without it, the submitter step uses the
+// [WithDefaultRetryStrategy] value of the handler, or [ExponentialBackoff]
+// when the handler sets none.
 //
 // WithSubmitterRetry is a [WaitForCallbackOption] only. [CreateCallback]
 // has no submitter step, so passing this option to it is a compile error.

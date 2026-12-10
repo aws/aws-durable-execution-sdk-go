@@ -309,6 +309,19 @@ execution, including child contexts, `Map` and `Parallel` items, and the
 submitter step of `WaitForCallback`. A step's own `WithSemantics` wins.
 Without the option, the default stays `AtLeastOnce`.
 
+### Added: `WithDefaultRetryStrategy`
+
+The `WithDefaultRetryStrategy` handler option sets the retry strategy of
+every step that does not set its own. It applies in every context of the
+execution, including child contexts, `Map` and `Parallel` items, and the
+submitter step of `WaitForCallback`. It also applies to an `AtMostOnce`
+step whose earlier attempt an invocation interrupted. A step's own
+`WithRetry`, and `WithSubmitterRetry` for the submitter step, wins.
+Without the option, or with a nil strategy, the default stays
+`ExponentialBackoff()`. The strategy must be deterministic and safe for
+concurrent use. It does not apply to `Retry`, which takes its strategy as
+an argument, or to `WaitForCondition`, which takes a wait strategy.
+
 ### Changed: `OnOperationChange` fires on checkpoint responses
 
 The plugin API is experimental, and this is a breaking change to one of its
