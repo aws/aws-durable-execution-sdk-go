@@ -70,7 +70,7 @@ func runNondeterminism(pass *analysis.Pass) (any, error) {
 			}
 			sup.report(pass, n, msg)
 		case *ast.RangeStmt:
-			if _, ok := pass.TypesInfo.TypeOf(n.X).Underlying().(*types.Map); !ok {
+			if !isMapRangeType(pass.TypesInfo.TypeOf(n.X)) {
 				return true
 			}
 			if !inOrchestration(pass.TypesInfo, stack) {
@@ -84,6 +84,40 @@ func runNondeterminism(pass *analysis.Pass) (any, error) {
 		return true
 	})
 	return nil, nil
+}
+
+// isMapRangeType reports whether the operand is a map or a type parameter
+// whose type set contains only maps with the same underlying type.
+func isMapRangeType(t types.Type) bool {
+	if _, ok := t.Underlying().(*types.Map); ok {
+		return true
+	}
+	p, ok := types.Unalias(t).(*types.TypeParam)
+	return ok && hasMapTypeSet(p, p.Constraint())
+}
+
+// Look for a map term, then let go/types check the entire constraint's
+// type set against it. This also handles intersections of union constraints.
+func hasMapTypeSet(p *types.TypeParam, t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Map:
+		term := types.NewTerm(true, u)
+		constraint := types.NewInterfaceType(nil, []types.Type{types.NewUnion([]*types.Term{term})}).Complete()
+		return types.Implements(p, constraint)
+	case *types.Interface:
+		for i := 0; i < u.NumEmbeddeds(); i++ {
+			if hasMapTypeSet(p, u.EmbeddedType(i)) {
+				return true
+			}
+		}
+	case *types.Union:
+		for i := 0; i < u.Len(); i++ {
+			if hasMapTypeSet(p, u.Term(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // inOrchestration reports whether the innermost node of stack is in

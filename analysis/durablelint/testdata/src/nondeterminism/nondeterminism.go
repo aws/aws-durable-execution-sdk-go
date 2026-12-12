@@ -142,3 +142,61 @@ func mapRangeWithoutContext(h holder, event map[string]int) {
 type Service struct{}
 
 func (Service) Timestamp() time.Time { return time.Now() }
+
+func genericMapRange[M ~map[string]int](ctx durable.Context, event M) {
+	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+func genericMapAlias[M ~map[string]int](ctx durable.Context, event M) {
+	type Alias = M
+	var items Alias = event
+	for k := range items { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+type mapA map[string]int
+type mapB map[string]int
+
+func genericMapUnion[M mapA | mapB](ctx durable.Context, event M) {
+	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+type mapConstraint interface{ ~map[string]int }
+type embeddedMapConstraint interface{ mapConstraint }
+
+func genericMapEmbedded[M embeddedMapConstraint](ctx durable.Context, event M) {
+	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+// Neither embedded union is map-only, but their intersection is.
+func genericMapIntersection[M interface {
+	~map[string]int | ~[]int
+	~map[string]int | ~[]string
+}](ctx durable.Context, event M) {
+	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+// The constraint mentions a map, but its intersection only allows slices.
+func genericSliceIntersection[S interface {
+	~map[string]int | ~[]string
+	~[]string
+}](ctx durable.Context, items S) {
+	for _, k := range items {
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
+func genericMapWithoutOperation[M ~map[string]int](_ durable.Context, event M) {
+	for k := range event {
+		_ = k
+	}
+}
