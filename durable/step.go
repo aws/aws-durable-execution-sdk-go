@@ -205,6 +205,12 @@ func (f stepOptionFunc) applyStep(o *stepOptions) { f(o) }
 // retrying step does not hold the invocation open. If fn fails after
 // exhausting its retry strategy, Step returns a [*StepError].
 func Step[O any](ctx Context, name string, fn func(StepContext) (O, error), opts ...StepOption) (O, error) {
+	return step(ctx, name, counterIDSource(), fn, opts...)
+}
+
+// step is [Step] with the operation ID source ids. T1's explicit-ID path uses
+// it to run the existing step handler under a caller-supplied ID.
+func step[O any](ctx Context, name string, ids operationIDSource, fn func(StepContext) (O, error), opts ...StepOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)
 	if !ok {
@@ -216,7 +222,7 @@ func Step[O any](ctx Context, name string, fn func(StepContext) (O, error), opts
 		return zero, err
 	}
 
-	id, err := ec.claimOperation(name, options.subType)
+	id, err := ids.claim(ec, name, options.subType)
 	if err != nil {
 		return zero, err
 	}

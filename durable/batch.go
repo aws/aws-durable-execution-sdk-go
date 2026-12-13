@@ -88,6 +88,13 @@ import (
 // with a zero [BatchResult], which the caller must propagate. The
 // JavaScript SDK ends the execution for the same input.
 func Map[I, O any](ctx Context, name string, items []I, fn func(ctx Context, item I, index int) (O, error), opts ...BatchOption) (BatchResult[O], error) {
+	return mapBatch(ctx, name, counterIDSource(), items, fn, opts...)
+}
+
+// mapBatch is [Map] with the operation ID source ids. T1's explicit-ID path
+// uses it to run the existing map handler under a caller-supplied container
+// ID; the items keep counter IDs inside the container.
+func mapBatch[I, O any](ctx Context, name string, ids operationIDSource, items []I, fn func(ctx Context, item I, index int) (O, error), opts ...BatchOption) (BatchResult[O], error) {
 	ec, ok := ctx.(*execContext)
 	if !ok {
 		return BatchResult[O]{}, fmt.Errorf("durable: Map %q: Context was not created by the SDK", name)
@@ -106,11 +113,12 @@ func Map[I, O any](ctx Context, name string, items []I, fn func(ctx Context, ite
 		return BatchResult[O]{}, fmt.Errorf("durable: Map %q: %w", name, err)
 	}
 
-	id, err := ec.claimOperation(name, OperationSubTypeMap)
+	id, err := ids.claim(ec, name, OperationSubTypeMap)
 	if err != nil {
 		return BatchResult[O]{}, err
 	}
-	options.itemID = batchItemIDs(ec, id, options.nesting)
+	options.explicitContainer = ids.explicit
+	options.itemID = batchItemIDsFor(ec, id, options)
 	result, err := runClaimedMap(ec, id, name, items, fn, options)
 	ec.observeOutcome(id, err)
 	return result, err
@@ -133,7 +141,9 @@ func runClaimedMap[I, O any](ec *execContext, id, name string, items []I, fn fun
 		if err != nil {
 			return BatchResult[O]{}, err
 		}
-		ec.ids.advance(batchReplayAdvance(options, len(items), len(result.Items)))
+		if !options.explicitContainer {
+			ec.ids.advance(batchReplayAdvance(options, len(items), len(result.Items)))
+		}
 		return batchOutcome(name, result)
 	}
 
@@ -194,6 +204,13 @@ func runClaimedMap[I, O any](ec *execContext, id, name string, items []I, fn fun
 // with a zero [BatchResult], which the caller must propagate. The
 // JavaScript SDK ends the execution for the same input.
 func Parallel[O any](ctx Context, name string, branches []Branch[O], opts ...BatchOption) (BatchResult[O], error) {
+	return parallel(ctx, name, counterIDSource(), branches, opts...)
+}
+
+// parallel is [Parallel] with the operation ID source ids. T1's explicit-ID
+// path uses it to run the existing parallel handler under a caller-supplied
+// container ID; the branches keep counter IDs inside the container.
+func parallel[O any](ctx Context, name string, ids operationIDSource, branches []Branch[O], opts ...BatchOption) (BatchResult[O], error) {
 	ec, ok := ctx.(*execContext)
 	if !ok {
 		return BatchResult[O]{}, fmt.Errorf("durable: Parallel %q: Context was not created by the SDK", name)
@@ -222,11 +239,12 @@ func Parallel[O any](ctx Context, name string, branches []Branch[O], opts ...Bat
 		return BatchResult[O]{}, fmt.Errorf("durable: Parallel %q: %w", name, err)
 	}
 
-	id, err := ec.claimOperation(name, OperationSubTypeParallel)
+	id, err := ids.claim(ec, name, OperationSubTypeParallel)
 	if err != nil {
 		return BatchResult[O]{}, err
 	}
-	options.itemID = batchItemIDs(ec, id, options.nesting)
+	options.explicitContainer = ids.explicit
+	options.itemID = batchItemIDsFor(ec, id, options)
 	result, err := runClaimedParallel(ec, id, name, branches, options)
 	ec.observeOutcome(id, err)
 	return result, err
@@ -252,7 +270,9 @@ func runClaimedParallel[O any](ec *execContext, id, name string, branches []Bran
 		if err != nil {
 			return BatchResult[O]{}, err
 		}
-		ec.ids.advance(batchReplayAdvance(options, len(branches), len(result.Items)))
+		if !options.explicitContainer {
+			ec.ids.advance(batchReplayAdvance(options, len(branches), len(result.Items)))
+		}
 		return batchOutcome(name, result)
 	}
 
@@ -1051,6 +1071,13 @@ type batchOptions struct {
 	// each item's [SerdesContext.OperationID] is distinct.
 	itemID func(index int) string
 
+	// explicitContainer is true when the batch container claimed a
+	// caller-supplied ID that did not advance the enclosing context's
+	// counter. Item IDs then come from the container's own ID namespace
+	// instead of the enclosing context's counter, and replay of a terminal
+	// batch does not advance that counter.
+	explicitContainer bool
+
 	// itemUserFn returns the user's function value for the item at an
 	// input index, the origin frame a failure's stack trace names. It is
 	// nil unless the batch runs the user function through a wrapper, as
@@ -1234,6 +1261,11 @@ func executeBatchItems[I, O any](
 			var childID string
 			if options.nesting == NestingFlat {
 				childID = flatItemID(parentID, i)
+			} else if options.explicitContainer {
+				childID = options.itemID(i)
+				if claimErr := ec.claimExplicitOperation(itemName, childSubType, childID); claimErr != nil {
+					return BatchResult[O]{}, claimErr
+				}
 			} else {
 				var claimErr error
 				childID, claimErr = ec.claimOperation(itemName, childSubType)
@@ -1602,6 +1634,20 @@ func batchItemIDs(ec *execContext, id string, nesting NestingMode) func(index in
 	return func(index int) string { return sib.format(base + 1 + index) }
 }
 
+// batchItemIDsFor returns the item ID function for a batch whose container
+// was claimed from ids. An explicit-ID container did not consume a counter
+// position, so its items take counter IDs from the container's own namespace:
+// item 0 is "<containerID>-1", item 1 is "<containerID>-2", and so on. This
+// keeps the enclosing context's counter untouched, so the IDs of later normal
+// operations do not depend on the batch. Native batches keep the existing
+// counter-based item IDs.
+func batchItemIDsFor(ec *execContext, id string, options batchOptions) func(index int) string {
+	if options.explicitContainer {
+		return func(index int) string { return flatItemID(id, index) }
+	}
+	return batchItemIDs(ec, id, options.nesting)
+}
+
 // batchItemSerdesCtx returns the function that builds the [SerdesContext]
 // for an item's result from the item's input index, keyed on the item's
 // own operation ID.
@@ -1704,8 +1750,17 @@ func runNestedBatchItem[O any](
 	childSubType string,
 	runItem batchItemFunc[O],
 ) (item BatchItem[O], retErr error) {
-	// Claim the child's operation ID from the parent.
-	childID, err := ec.claimOperation(itemName, childSubType)
+	// Claim the child's operation ID from the parent. An explicit-ID batch
+	// claims its items from the container's own namespace, so the enclosing
+	// context's counter is untouched.
+	var childID string
+	var err error
+	if options.explicitContainer {
+		childID = options.itemID(index)
+		err = ec.claimExplicitOperation(itemName, childSubType, childID)
+	} else {
+		childID, err = ec.claimOperation(itemName, childSubType)
+	}
 	if err != nil {
 		return BatchItem[O]{}, err
 	}
@@ -2456,11 +2511,13 @@ func replayBatchChildrenFromRecord[I, O any](
 	options batchOptions,
 	childSubType string,
 ) (BatchResult[O], error) {
-	sib := &opIDs{prefix: ec.ids.prefix, counter: ec.ids.counter}
 	runItem := replayRunItem(items, fn)
 	results := make([]BatchItem[O], 0, record.admitted())
 	for i := 0; i < record.admitted(); i++ {
-		childID := sib.next()
+		// options.itemID is the same function live execution used: the
+		// counter positions that follow a native batch, or the positions
+		// inside an explicit-ID container.
+		childID := options.itemID(i)
 		itemName := itemNameForIndex(options, i)
 		if record.abandoned(i) {
 			// The item has no outcome to observe, so a replay

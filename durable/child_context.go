@@ -351,6 +351,13 @@ func (o *childOptions) failure(name string, rec errorRecord) error {
 // fails, RunInChildContext returns a [*ChildContextError], or the error
 // a [WithChildErrorMapper] mapper derives from it.
 func RunInChildContext[O any](ctx Context, name string, fn func(Context) (O, error), opts ...ChildOption) (O, error) {
+	return runInChildContext(ctx, name, counterIDSource(), fn, opts...)
+}
+
+// runInChildContext is [RunInChildContext] with the operation ID source ids.
+// T1's explicit-ID path uses it to run the existing child-context handler
+// under a caller-supplied ID.
+func runInChildContext[O any](ctx Context, name string, ids operationIDSource, fn func(Context) (O, error), opts ...ChildOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)
 	if !ok {
@@ -370,10 +377,13 @@ func RunInChildContext[O any](ctx Context, name string, fn func(Context) (O, err
 		return zero, err
 	}
 	if options.virtual {
+		if ids.explicit {
+			return zero, fmt.Errorf("durable: RunInChildContext %q: an explicit-ID child context cannot be virtual", name)
+		}
 		return runVirtualChild(ec, name, subType, options, fn)
 	}
 
-	id, err := ec.claimOperation(name, subType)
+	id, err := ids.claim(ec, name, subType)
 	if err != nil {
 		return zero, err
 	}

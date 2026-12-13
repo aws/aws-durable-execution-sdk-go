@@ -464,6 +464,23 @@ func (c *execContext) claimOperation(name, subType string) (string, error) {
 	return id, nil
 }
 
+// claimExplicitOperation validates a call that runs an existing operation
+// under a caller-supplied ID. The context's counter is not advanced, so the
+// counter IDs of later normal operations are unchanged.
+//
+// Replay mode is refreshed from the supplied ID, not from the next counter
+// ID: the counter-coupled peek in refreshReplayMode must not run for an
+// explicit-ID operation. The ID is otherwise handled exactly like a counter
+// ID, including the entity-ID hash applied by checkpoints and state lookups.
+func (c *execContext) claimExplicitOperation(name, subType, id string) error {
+	if err := c.claimable(name); err != nil {
+		return err
+	}
+	c.refreshReplayModeFor(id)
+	c.logOperationClaimed(id, name, subType)
+	return nil
+}
+
 // claimUncheckpointedOperation claims the next operation ID for an
 // operation that records no checkpoint of its own: a virtual child context
 // ([WithChildVirtual]). It applies the same checks as claimOperation but
@@ -551,10 +568,16 @@ func (c *execContext) contextID() string {
 // child operation IS checkpointed under "<pendingID>-1". Probe that child
 // before concluding that replay has finished.
 func (c *execContext) refreshReplayMode() {
+	c.refreshReplayModeFor(c.ids.peek())
+}
+
+// refreshReplayModeFor is refreshReplayMode for a pending operation whose
+// positional ID is already known. An explicit-ID operation uses its supplied
+// ID here so replay mode does not depend on the counter.
+func (c *execContext) refreshReplayModeFor(pendingID string) {
 	if executionMode(c.mode.Load()) != modeReplay {
 		return
 	}
-	pendingID := c.ids.peek()
 	if c.state.get(pendingID) != nil {
 		return
 	}
