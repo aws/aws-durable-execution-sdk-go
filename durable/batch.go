@@ -91,9 +91,10 @@ func Map[I, O any](ctx Context, name string, items []I, fn func(ctx Context, ite
 	return mapBatch(ctx, name, counterIDSource(), items, fn, opts...)
 }
 
-// mapBatch is [Map] with the operation ID source ids. T1's explicit-ID path
-// uses it to run the existing map handler under a caller-supplied container
-// ID; the items keep counter IDs inside the container.
+// mapBatch is [Map] with the operation ID source ids. The internal
+// explicit-ID path uses it to run the existing map handler under a
+// caller-supplied container ID; the items keep counter IDs inside the
+// container.
 func mapBatch[I, O any](ctx Context, name string, ids operationIDSource, items []I, fn func(ctx Context, item I, index int) (O, error), opts ...BatchOption) (BatchResult[O], error) {
 	ec, ok := ctx.(*execContext)
 	if !ok {
@@ -207,9 +208,10 @@ func Parallel[O any](ctx Context, name string, branches []Branch[O], opts ...Bat
 	return parallel(ctx, name, counterIDSource(), branches, opts...)
 }
 
-// parallel is [Parallel] with the operation ID source ids. T1's explicit-ID
-// path uses it to run the existing parallel handler under a caller-supplied
-// container ID; the branches keep counter IDs inside the container.
+// parallel is [Parallel] with the operation ID source ids. The internal
+// explicit-ID path uses it to run the existing parallel handler under a
+// caller-supplied container ID; the branches keep counter IDs inside the
+// container.
 func parallel[O any](ctx Context, name string, ids operationIDSource, branches []Branch[O], opts ...BatchOption) (BatchResult[O], error) {
 	ec, ok := ctx.(*execContext)
 	if !ok {

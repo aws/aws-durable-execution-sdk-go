@@ -58,8 +58,9 @@ func Invoke[O, I any](ctx Context, name, functionID string, input I, opts ...Inv
 	return invoke[O, I](ctx, name, functionID, input, counterIDSource(), opts...)
 }
 
-// invoke is [Invoke] with the operation ID source ids. T1's explicit-ID path
-// uses it to run the existing invoke handler under a caller-supplied ID.
+// invoke is [Invoke] with the operation ID source ids. The internal
+// explicit-ID path uses it to run the existing invoke handler under a
+// caller-supplied ID.
 func invoke[O, I any](ctx Context, name, functionID string, input I, ids operationIDSource, opts ...InvokeOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)

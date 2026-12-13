@@ -24,8 +24,8 @@ func Wait(ctx Context, name string, d time.Duration) error {
 	return wait(ctx, name, counterIDSource(), d)
 }
 
-// wait is [Wait] with the operation ID source ids. T1's explicit-ID path uses
-// it to run the existing wait handler under a caller-supplied ID.
+// wait is [Wait] with the operation ID source ids. The internal explicit-ID
+// path uses it to run the existing wait handler under a caller-supplied ID.
 func wait(ctx Context, name string, ids operationIDSource, d time.Duration) error {
 	ec, ok := ctx.(*execContext)
 	if !ok {

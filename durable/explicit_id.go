@@ -8,7 +8,7 @@ import (
 // operationIDSource claims the positional ID of one durable operation.
 //
 // The zero value is the normal counter source. An explicit source carries an
-// ID supplied by the T1 internal DAG path. An explicit claim refreshes replay
+// ID supplied by the internal DAG path. An explicit claim refreshes replay
 // mode from that ID and leaves the context's counter untouched, so the IDs of
 // later normal operations do not depend on it.
 type operationIDSource struct {
@@ -31,9 +31,9 @@ func (s operationIDSource) claim(ec *execContext, name, subType string) (string,
 	return ec.claimOperation(name, subType)
 }
 
-// The functions below are the T1 internal explicit-ID API. They run the
-// existing operation handlers under a caller-supplied ID. Nothing here is
-// exported; the DAG layer is the only caller.
+// The functions below are the internal explicit-ID API. They run the existing
+// operation handlers under a caller-supplied ID. Nothing here is exported;
+// the DAG layer is the only caller.
 
 func stepWithExplicitID[O any](ctx Context, id, name string, fn func(StepContext) (O, error), opts ...StepOption) (O, error) {
 	return step(ctx, name, explicitIDSource(id), fn, opts...)
@@ -65,8 +65,8 @@ func parallelWithExplicitID[O any](ctx Context, id, name string, branches []Bran
 
 // callbackWithExplicitID runs a callback task. The outer container takes id
 // and records SubType Callback. Its body is the native WaitForCallback
-// operation, so the inner context, callback, and submitter step keep the
-// native shape of section 7.3 of the DAG spec.
+// operation, so the inner context, callback, and submitter step keep their
+// native shape.
 func callbackWithExplicitID[O any](ctx Context, id, name string, submitter func(ctx StepContext, callbackID string) error, opts ...WaitForCallbackOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)
@@ -78,15 +78,33 @@ func callbackWithExplicitID[O any](ctx Context, id, name string, submitter func(
 		return zero, err
 	}
 
+	callbackOpts := callbackOptions{}
+	for _, o := range opts {
+		o.applyWaitForCallback(&callbackOpts)
+	}
+	resultSerdes := callbackDeserializerForOptions(ec, callbackOpts)
+
+	var innerErr error
 	options := childOptions{
 		serdes: ec.serdesDefaults().serdes,
 		errorMapper: func(childErr *ChildContextError) error {
-			return callbackOuterFailure(ec, id, name, childErr)
+			// The body ran in this invocation, so its error is the exact
+			// error the native WaitForCallback returned. Replay does not run
+			// the body, so innerErr is nil there and the checkpointed
+			// records rebuild the error.
+			if innerErr != nil {
+				return innerErr
+			}
+			return callbackOuterFailure[O](ec, resultSerdes, id, name, childErr)
 		},
 	}
 	out, err := runClaimedChild(ec, id, name, OperationSubTypeCallback, nil, options,
 		func(childCtx Context) (O, error) {
-			return WaitForCallback[O](childCtx, name, submitter, opts...)
+			out, err := WaitForCallback[O](childCtx, name, submitter, opts...)
+			if err != nil {
+				innerErr = err
+			}
+			return out, err
 		})
 	ec.observeOutcome(id, err)
 	return out, err
@@ -94,14 +112,25 @@ func callbackWithExplicitID[O any](ctx Context, id, name string, submitter func(
 
 // callbackOuterFailure rebuilds the error of an explicit-ID callback
 // container. The native WaitForCallback context is the container's first
-// child, so its own record and its callback and submitter operations rebuild
-// the callback error with its callback ID and subtype, exactly as a
-// standalone WaitForCallback does on replay. childErr covers failures that
-// happened before the inner context recorded anything.
-func callbackOuterFailure(ec *execContext, outerID, name string, childErr *ChildContextError) error {
+// child, so its checkpointed state decides how to rebuild the error.
+//
+// A FAILED inner context records a callback timeout, an external failure, or
+// a submitter failure. wfcbFailedError rebuilds those from the inner callback
+// and submitter records. A SUCCEEDED inner context means the callback itself
+// succeeded and only the result deserializer failed. The submitted bytes are
+// checkpointed on the inner context, so decoding them with the same serdes
+// returns the same error the native WaitForCallback returns on its live run
+// and on replay. childErr covers failures that happened before the inner
+// context recorded anything.
+func callbackOuterFailure[O any](ec *execContext, resultSerdes Serdes, outerID, name string, childErr *ChildContextError) error {
 	innerID := flatItemID(outerID, 0)
 	if op := ec.state.get(innerID); op != nil {
-		return wfcbFailedError(ec, op, innerID, name)
+		switch op.status {
+		case statusFailed:
+			return wfcbFailedError(ec, op, innerID, name)
+		case statusSucceeded:
+			return callbackResultFailure[O](ec, resultSerdes, innerID, name, op, childErr)
+		}
 	}
 	rec := errorRecord{
 		errType:    childErr.ErrorType,
@@ -116,6 +145,22 @@ func callbackOuterFailure(ec *execContext, outerID, name string, childErr *Child
 		return newCallbackExternalError(name, "", rec)
 	case "CallbackSubmitterError":
 		return newCallbackSubmitterError(name, "", rec)
+	}
+	return childErr
+}
+
+// callbackResultFailure rebuilds the result deserialization error of a
+// WaitForCallback context that checkpointed SUCCEEDED. The native operation
+// decodes the same bytes with the same serdes on its replay path, so the
+// error matches. A decode that unexpectedly succeeds leaves childErr as the
+// only record of the failure.
+func callbackResultFailure[O any](ec *execContext, resultSerdes Serdes, id, name string, op *operation, childErr *ChildContextError) error {
+	if op.childCtx == nil {
+		return childErr
+	}
+	_, err := decodeWaitForCallbackResult[O](ec, resultSerdes, id, name, []byte(op.childCtx.result))
+	if err != nil {
+		return err
 	}
 	return childErr
 }

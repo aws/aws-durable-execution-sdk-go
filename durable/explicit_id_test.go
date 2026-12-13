@@ -1,8 +1,14 @@
 package durable
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -572,6 +578,600 @@ func TestExplicitIDReplayConsistencyStillApplies(t *testing.T) {
 		StepDetails: &wireStepDetails{Attempt: 1, Result: `"x"`},
 	}}
 	resp := invokeBatch(t, &fakeLambda{}, batchPayload(`null`, ops...), handler)
+	assertFailed(t, resp)
+	if resp.Error == nil || resp.Error.ErrorType != "NonDeterministicExecutionError" {
+		t.Errorf("error = %+v, want NonDeterministicExecutionError", resp.Error)
+	}
+}
+
+// invokeWithHandlerOptions is invokeBatch with extra HandlerOptions.
+func invokeWithHandlerOptions[I, O any](t *testing.T, fake *fakeLambda, payload []byte, handler Handler[I, O], opts ...HandlerOption) batchResp {
+	t.Helper()
+	opts = append(opts, withLambdaAPI(fake))
+	h := Wrap(handler, opts...)
+	got, err := h(context.Background(), payload)
+	if err != nil {
+		t.Fatalf("Invoke() error: %v", err)
+	}
+	var resp invocationResponse
+	if err := json.Unmarshal(got, &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	result := ""
+	if resp.Result != nil {
+		result = *resp.Result
+	}
+	return batchResp{Status: resp.Status, Result: result, Error: resp.Error}
+}
+
+// explicitWireError converts a checkpoint error to its wire form.
+func explicitWireError(e *ErrorObject) *wireError {
+	if e == nil {
+		return nil
+	}
+	return &wireError{
+		ErrorType:    aws.ToString(e.ErrorType),
+		ErrorMessage: aws.ToString(e.ErrorMessage),
+		ErrorData:    aws.ToString(e.ErrorData),
+		StackTrace:   e.StackTrace,
+	}
+}
+
+// mergeExplicitReplayOps applies checkpoint updates to a replay operation
+// list. It keeps the details the service would retain for operations that
+// were already checkpointed, and adds the details of updates. The result is
+// the state a following invocation receives.
+func mergeExplicitReplayOps(ops []wireOperation, updates []OperationUpdate) []wireOperation {
+	byID := make(map[string]*wireOperation, len(ops))
+	order := make([]string, 0, len(ops))
+	for i := range ops {
+		op := ops[i]
+		if _, seen := byID[op.Id]; !seen {
+			order = append(order, op.Id)
+		}
+		byID[op.Id] = &op
+	}
+	for _, u := range updates {
+		id := aws.ToString(u.Id)
+		op, seen := byID[id]
+		if !seen {
+			op = &wireOperation{Id: id}
+			byID[id] = op
+			order = append(order, id)
+		}
+		if op.ParentId == "" {
+			op.ParentId = aws.ToString(u.ParentId)
+		}
+		if op.Type == "" {
+			op.Type = string(u.Type)
+		}
+		if op.SubType == "" {
+			op.SubType = aws.ToString(u.SubType)
+		}
+		if op.Name == "" {
+			op.Name = aws.ToString(u.Name)
+		}
+		switch u.Action {
+		case OperationActionStart:
+			op.Status = "STARTED"
+		case OperationActionSucceed:
+			op.Status = "SUCCEEDED"
+		case OperationActionFail:
+			op.Status = "FAILED"
+		case OperationActionRetry, OperationActionCancel:
+		}
+		switch u.Type {
+		case OperationTypeStep:
+			if op.StepDetails == nil {
+				op.StepDetails = &wireStepDetails{}
+			}
+			if u.Action == OperationActionSucceed {
+				op.StepDetails.Result = aws.ToString(u.Payload)
+			}
+			if u.Error != nil {
+				op.StepDetails.Error = explicitWireError(u.Error)
+			}
+		case OperationTypeContext:
+			if op.ContextDetails == nil {
+				op.ContextDetails = &wireContextDetails{}
+			}
+			if u.Action == OperationActionSucceed {
+				op.ContextDetails.Result = aws.ToString(u.Payload)
+				op.ContextDetails.ReplayChildren = u.ContextOptions != nil && aws.ToBool(u.ContextOptions.ReplayChildren)
+			}
+			if u.Error != nil {
+				op.ContextDetails.Error = explicitWireError(u.Error)
+			}
+		case OperationTypeCallback:
+			if op.CallbackDetails == nil {
+				op.CallbackDetails = &wireCallbackDetails{}
+			}
+			if u.Error != nil {
+				op.CallbackDetails.Error = explicitWireError(u.Error)
+			}
+		case OperationTypeChainedInvoke:
+			if op.ChainedInvokeDetails == nil {
+				op.ChainedInvokeDetails = &wireChainedInvokeDetails{}
+			}
+			if u.Action == OperationActionSucceed {
+				op.ChainedInvokeDetails.Result = aws.ToString(u.Payload)
+			}
+			if u.Error != nil {
+				op.ChainedInvokeDetails.Error = explicitWireError(u.Error)
+			}
+		}
+	}
+	out := make([]wireOperation, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byID[id])
+	}
+	return out
+}
+
+// setExplicitReplayOp replaces the operation with the given positional ID.
+func setExplicitReplayOp(t *testing.T, ops []wireOperation, positionalID string, mutate func(*wireOperation)) {
+	t.Helper()
+	id := hashID(positionalID)
+	for i := range ops {
+		if ops[i].Id == id {
+			mutate(&ops[i])
+			return
+		}
+	}
+	t.Fatalf("replay operation %q (hashed %q) not found", positionalID, id)
+}
+
+type callbackFailureScenario struct {
+	name      string
+	opts      []WaitForCallbackOption
+	submitter func(StepContext, string) error
+	settle    func(ops []wireOperation, callbackID string)
+}
+
+// runCallbackFailure runs a callback that fails and returns the error the
+// handler observes on the live run and on replay. settle completes the
+// callback between the first and second invocations. A nil settle fails the
+// submitter in the first invocation.
+func runCallbackFailure(t *testing.T, call func(Context, func(StepContext, string) error, ...WaitForCallbackOption) (string, error), callbackID string, scenario callbackFailureScenario) (liveErr, replayErr error) {
+	t.Helper()
+	invoke := func(fake *fakeLambda, payload []byte) (batchResp, error) {
+		var got error
+		resp := invokeBatch(t, fake, payload, func(ctx Context, _ any) (string, error) {
+			_, err := call(ctx, scenario.submitter, scenario.opts...)
+			got = err
+			if err != nil {
+				return "caught", nil
+			}
+			return "no-error", nil
+		})
+		return resp, got
+	}
+
+	first := &fakeLambda{}
+	resp, err := invoke(first, batchPayload(`null`))
+	if scenario.settle == nil {
+		if resp.Status != "SUCCEEDED" {
+			t.Fatalf("first invocation status = %s, want SUCCEEDED (error: %+v)", resp.Status, resp.Error)
+		}
+		liveErr = err
+		ops := mergeExplicitReplayOps(replayOpsFromUpdates(updateBatch(t, first)), updateBatch(t, first))
+		replayResp, replayErr := invoke(&fakeLambda{}, batchPayload(`null`, ops...))
+		if replayResp.Status != "SUCCEEDED" {
+			t.Fatalf("replay invocation status = %s, want SUCCEEDED (error: %+v)", replayResp.Status, replayResp.Error)
+		}
+		return liveErr, replayErr
+	}
+
+	if resp.Status != "PENDING" {
+		t.Fatalf("first invocation status = %s, want PENDING (error: %+v)", resp.Status, resp.Error)
+	}
+	ops := replayOpsFromUpdates(updateBatch(t, first))
+	scenario.settle(ops, callbackID)
+	second := &fakeLambda{}
+	resp, err = invoke(second, batchPayload(`null`, ops...))
+	if resp.Status != "SUCCEEDED" {
+		t.Fatalf("second invocation status = %s, want SUCCEEDED (error: %+v)", resp.Status, resp.Error)
+	}
+	liveErr = err
+	ops = mergeExplicitReplayOps(ops, updateBatch(t, second))
+	replayResp, replayErr := invoke(&fakeLambda{}, batchPayload(`null`, ops...))
+	if replayResp.Status != "SUCCEEDED" {
+		t.Fatalf("replay invocation status = %s, want SUCCEEDED (error: %+v)", replayResp.Status, replayResp.Error)
+	}
+	return liveErr, replayErr
+}
+
+func TestExplicitIDCallbackFailureTypesMatchNative(t *testing.T) {
+	noop := func(StepContext, string) error { return nil }
+	cases := []callbackFailureScenario{
+		{
+			name:      "external failure",
+			submitter: noop,
+			settle: func(ops []wireOperation, callbackID string) {
+				setExplicitReplayOp(t, ops, callbackID, func(op *wireOperation) {
+					op.Status = "FAILED"
+					op.CallbackDetails = &wireCallbackDetails{
+						CallbackId: "cb-1",
+						Error:      &wireError{ErrorType: "ExternalFailure", ErrorMessage: "external failure"},
+					}
+				})
+			},
+		},
+		{
+			name:      "timeout",
+			submitter: noop,
+			settle: func(ops []wireOperation, callbackID string) {
+				setExplicitReplayOp(t, ops, callbackID, func(op *wireOperation) {
+					op.Status = "TIMED_OUT"
+					op.CallbackDetails = &wireCallbackDetails{
+						CallbackId: "cb-1",
+						Error:      &wireError{ErrorType: "CallbackTimeoutError", ErrorMessage: "callback timed out"},
+					}
+				})
+			},
+		},
+		{
+			name:      "submitter failure",
+			opts:      []WaitForCallbackOption{WithSubmitterRetry(NoRetry())},
+			submitter: func(StepContext, string) error { return errors.New("submitter failed") },
+		},
+		{
+			name:      "result deserialization failure",
+			opts:      []WaitForCallbackOption{WithCallbackSerdes(JSONSerdes)},
+			submitter: noop,
+			settle: func(ops []wireOperation, callbackID string) {
+				setExplicitReplayOp(t, ops, callbackID, func(op *wireOperation) {
+					op.Status = "SUCCEEDED"
+					op.CallbackDetails = &wireCallbackDetails{CallbackId: "cb-1", Result: "not-json"}
+				})
+			},
+		},
+	}
+
+	wantTypes := map[string]string{
+		"external failure":               "*durable.CallbackExternalError",
+		"timeout":                        "*durable.CallbackTimeoutError",
+		"submitter failure":              "*durable.CallbackSubmitterError",
+		"result deserialization failure": "*durable.SerdesError",
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nativeLive, nativeReplay := runCallbackFailure(t,
+				func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (string, error) {
+					return WaitForCallback[string](ctx, "approval", submitter, opts...)
+				}, "1-1", tc)
+			explicitLive, explicitReplay := runCallbackFailure(t,
+				func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (string, error) {
+					return callbackWithExplicitID[string](ctx, explicitCallback, "approval", submitter, opts...)
+				}, explicitCallback+"-1-1", tc)
+
+			for _, result := range []struct {
+				name         string
+				live, replay error
+			}{
+				{"native", nativeLive, nativeReplay},
+				{"explicit", explicitLive, explicitReplay},
+			} {
+				if result.live == nil || result.replay == nil {
+					t.Fatalf("%s errors = live %v, replay %v; want both non-nil", result.name, result.live, result.replay)
+				}
+				if got, want := fmt.Sprintf("%T", result.live), wantTypes[tc.name]; got != want {
+					t.Errorf("%s live error type = %s, want %s (%v)", result.name, got, want, result.live)
+				}
+				if got, want := fmt.Sprintf("%T", result.replay), wantTypes[tc.name]; got != want {
+					t.Errorf("%s replay error type = %s, want %s (%v)", result.name, got, want, result.replay)
+				}
+			}
+			if fmt.Sprintf("%T", explicitLive) != fmt.Sprintf("%T", nativeLive) {
+				t.Errorf("live error types differ: explicit %T, native %T", explicitLive, nativeLive)
+			}
+			if fmt.Sprintf("%T", explicitReplay) != fmt.Sprintf("%T", nativeReplay) {
+				t.Errorf("replay error types differ: explicit %T, native %T", explicitReplay, nativeReplay)
+			}
+		})
+	}
+}
+
+func TestExplicitIDOnlyContextReplaysBeforeFirstOperation(t *testing.T) {
+	var logs bytes.Buffer
+	var replaying []bool
+	handler := func(ctx Context, _ any) (string, error) {
+		if err := ConfigureLogging(ctx, LogConfig{Handler: slog.NewTextHandler(&logs, nil)}); err != nil {
+			return "", err
+		}
+		replaying = append(replaying, ctx.IsReplaying())
+		ctx.Logger().Info("handler entry")
+		if err := waitWithExplicitID(ctx, explicitWaitID, "pause", time.Second); err != nil {
+			return "", err
+		}
+		replaying = append(replaying, ctx.IsReplaying())
+		ctx.Logger().Info("after wait")
+		return "done", nil
+	}
+
+	first := &fakeLambda{}
+	resp := invokeBatch(t, first, batchPayload(`null`), handler)
+	if resp.Status != "PENDING" {
+		t.Fatalf("first invocation status = %s, want PENDING (error: %+v)", resp.Status, resp.Error)
+	}
+	ops := replayOpsFromUpdates(updateBatch(t, first))
+	setExplicitReplayOp(t, ops, explicitWaitID, func(op *wireOperation) { op.Status = "SUCCEEDED" })
+	payload := withUpdatedOperationIDs(t, batchPayload(`null`, ops...), hashID(explicitWaitID))
+	resp = invokeBatch(t, &fakeLambda{}, payload, handler)
+	assertSucceeded(t, resp)
+
+	if len(replaying) != 3 {
+		t.Fatalf("IsReplaying calls = %v, want 3 entries", replaying)
+	}
+	if replaying[0] || !replaying[1] || replaying[2] {
+		t.Errorf("IsReplaying = %v, want [false true false]", replaying)
+	}
+	if got := strings.Count(logs.String(), "handler entry"); got != 1 {
+		t.Errorf("handler entry log count = %d, want 1 (replay log was not suppressed)\n%s", got, logs.String())
+	}
+	if got := strings.Count(logs.String(), "after wait"); got != 1 {
+		t.Errorf("after wait log count = %d, want 1\n%s", got, logs.String())
+	}
+}
+
+// TestExplicitIDClaimLeavesCounterReplayStateAlone places a checkpointed
+// explicit operation between a checkpointed normal operation and a normal
+// operation that is new on replay. The explicit claim must not inspect the
+// next counter ID: doing so would end replay before the explicit operation
+// runs, because the following normal operation has no checkpoint.
+func TestExplicitIDClaimLeavesCounterReplayStateAlone(t *testing.T) {
+	var logs bytes.Buffer
+	var replaying []bool
+	handler := func(ctx Context, _ any) (string, error) {
+		if err := ConfigureLogging(ctx, LogConfig{Handler: slog.NewTextHandler(&logs, nil)}); err != nil {
+			return "", err
+		}
+		if _, err := Step(ctx, "before", func(StepContext) (string, error) { return "b", nil }); err != nil {
+			return "", err
+		}
+		if _, err := stepWithExplicitID(ctx, explicitStepID, "explicit", func(StepContext) (string, error) { return "x", nil }); err != nil {
+			return "", err
+		}
+		replaying = append(replaying, ctx.IsReplaying())
+		ctx.Logger().Info("after explicit")
+		if err := waitWithExplicitID(ctx, explicitWaitID, "pause", time.Second); err != nil {
+			return "", err
+		}
+		if _, err := Step(ctx, "after", func(StepContext) (string, error) { return "a", nil }); err != nil {
+			return "", err
+		}
+		return "done", nil
+	}
+
+	first := &fakeLambda{}
+	resp := invokeBatch(t, first, batchPayload(`null`), handler)
+	if resp.Status != "PENDING" {
+		t.Fatalf("first invocation status = %s, want PENDING (error: %+v)", resp.Status, resp.Error)
+	}
+	ops := replayOpsFromUpdates(updateBatch(t, first))
+	setExplicitReplayOp(t, ops, explicitWaitID, func(op *wireOperation) { op.Status = "SUCCEEDED" })
+	payload := withUpdatedOperationIDs(t, batchPayload(`null`, ops...), hashID(explicitWaitID))
+	second := &fakeLambda{}
+	resp = invokeBatch(t, second, payload, handler)
+	assertSucceeded(t, resp)
+
+	if len(replaying) != 2 {
+		t.Fatalf("IsReplaying calls = %v, want 2 entries", replaying)
+	}
+	if replaying[0] || !replaying[1] {
+		t.Errorf("IsReplaying after the explicit step = %v, want [false true]", replaying)
+	}
+	if got := strings.Count(logs.String(), "after explicit"); got != 1 {
+		t.Errorf("after explicit log count = %d, want 1 (replay log was not suppressed)\n%s", got, logs.String())
+	}
+	after := explicitUpdate(t, updateBatch(t, second), "2", OperationActionSucceed)
+	if after.Type != OperationTypeStep {
+		t.Errorf("after step update type = %s, want STEP", after.Type)
+	}
+}
+
+type explicitLifecycleEvent struct {
+	hook   string
+	id     string
+	replay bool
+}
+
+type explicitLifecycleRecorder struct {
+	mu     sync.Mutex
+	events []explicitLifecycleEvent
+}
+
+func (r *explicitLifecycleRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = nil
+}
+
+func (r *explicitLifecycleRecorder) plugin() Plugin {
+	return Plugin{
+		OnOperationStart: func(_ context.Context, info OperationHookInfo) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.events = append(r.events, explicitLifecycleEvent{hook: "start", id: info.ID, replay: info.IsReplay})
+		},
+		OnOperationEnd: func(_ context.Context, info OperationHookInfo) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.events = append(r.events, explicitLifecycleEvent{hook: "end", id: info.ID, replay: info.IsReplay})
+		},
+	}
+}
+
+func (r *explicitLifecycleRecorder) find(hook, id string) (explicitLifecycleEvent, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.events {
+		if e.hook == hook && e.id == id {
+			return e, true
+		}
+	}
+	return explicitLifecycleEvent{}, false
+}
+
+// TestExplicitIDOnlyChildReplayLifecycle drives a context whose operations
+// are all explicit-ID operations. The child context suspends on its first
+// invocation. On the resume, the child is re-entered with IsReplay true, and
+// the wait that completed while suspended reports its end with IsReplay
+// false.
+func TestExplicitIDOnlyChildReplayLifecycle(t *testing.T) {
+	recorder := &explicitLifecycleRecorder{}
+	var replaying []bool
+	handler := func(ctx Context, _ any) (string, error) {
+		replaying = append(replaying, ctx.IsReplaying())
+		return runInChildContextWithExplicitID(ctx, explicitChildID, "child", func(child Context) (string, error) {
+			if err := waitWithExplicitID(child, explicitWaitID, "pause", time.Second); err != nil {
+				return "", err
+			}
+			return "done", nil
+		})
+	}
+
+	first := &fakeLambda{}
+	resp := invokeWithHandlerOptions(t, first, batchPayload(`null`), handler, withTestPlugins(recorder.plugin()))
+	if resp.Status != "PENDING" {
+		t.Fatalf("first invocation status = %s, want PENDING (error: %+v)", resp.Status, resp.Error)
+	}
+	ops := replayOpsFromUpdates(updateBatch(t, first))
+	setExplicitReplayOp(t, ops, explicitWaitID, func(op *wireOperation) { op.Status = "SUCCEEDED" })
+	payload := withUpdatedOperationIDs(t, batchPayload(`null`, ops...), hashID(explicitWaitID))
+	recorder.reset()
+	resp = invokeWithHandlerOptions(t, &fakeLambda{}, payload, handler, withTestPlugins(recorder.plugin()))
+	assertSucceeded(t, resp)
+
+	if len(replaying) != 2 || replaying[0] || !replaying[1] {
+		t.Errorf("IsReplaying at handler entry = %v, want [false true]", replaying)
+	}
+	childStart, ok := recorder.find("start", hashID(explicitChildID))
+	if !ok {
+		t.Fatalf("no child start event in %+v", recorder.events)
+	}
+	if !childStart.replay {
+		t.Errorf("re-entered child start IsReplay = false, want true")
+	}
+	childEnd, ok := recorder.find("end", hashID(explicitChildID))
+	if !ok {
+		t.Fatalf("no child end event in %+v", recorder.events)
+	}
+	if childEnd.replay {
+		t.Errorf("completed child end IsReplay = true, want false")
+	}
+	waitEnd, ok := recorder.find("end", hashID(explicitWaitID))
+	if !ok {
+		t.Fatalf("no wait end event in %+v", recorder.events)
+	}
+	if waitEnd.replay {
+		t.Errorf("resumed wait end IsReplay = true, want false")
+	}
+}
+
+// TestExplicitIDReplayConsistencyChecks covers the name, type, and subtype
+// checks for every operation that accepts an explicit ID.
+func TestExplicitIDReplayConsistencyChecks(t *testing.T) {
+	cases := []struct {
+		name    string
+		id      string
+		typ     OperationType
+		subType string
+		run     func(ctx Context, name string) error
+	}{
+		{
+			name: "step", id: explicitStepID, typ: OperationTypeStep, subType: OperationSubTypeStep,
+			run: func(ctx Context, name string) error {
+				_, err := stepWithExplicitID(ctx, explicitStepID, name, func(StepContext) (string, error) { return "x", nil })
+				return err
+			},
+		},
+		{
+			name: "wait", id: explicitWaitID, typ: OperationTypeWait, subType: OperationSubTypeWait,
+			run: func(ctx Context, name string) error {
+				return waitWithExplicitID(ctx, explicitWaitID, name, time.Second)
+			},
+		},
+		{
+			name: "invoke", id: explicitInvokeID, typ: OperationTypeChainedInvoke, subType: OperationSubTypeChainedInvoke,
+			run: func(ctx Context, name string) error {
+				_, err := invokeWithExplicitID[string](ctx, explicitInvokeID, name, "function-arn", "input")
+				return err
+			},
+		},
+		{
+			name: "waitForCondition", id: explicitWFCID, typ: OperationTypeStep, subType: OperationSubTypeWaitForCondition,
+			run: func(ctx Context, name string) error {
+				_, err := waitForConditionWithExplicitID(ctx, explicitWFCID, name,
+					func(_ StepContext, state int) (int, error) { return state, nil },
+					ConditionConfig[int]{WaitStrategy: func(int, int) WaitDecision { return WaitDecision{Continue: false} }})
+				return err
+			},
+		},
+		{
+			name: "child context", id: explicitChildID, typ: OperationTypeContext, subType: OperationSubTypeRunInChildContext,
+			run: func(ctx Context, name string) error {
+				_, err := runInChildContextWithExplicitID(ctx, explicitChildID, name, func(Context) (string, error) { return "x", nil })
+				return err
+			},
+		},
+		{
+			name: "map", id: explicitMapID, typ: OperationTypeContext, subType: OperationSubTypeMap,
+			run: func(ctx Context, name string) error {
+				_, err := mapWithExplicitID(ctx, explicitMapID, name, []int{1},
+					func(Context, int, int) (int, error) { return 1, nil }, WithMaxConcurrency(1))
+				return err
+			},
+		},
+		{
+			name: "parallel", id: explicitParallelID, typ: OperationTypeContext, subType: OperationSubTypeParallel,
+			run: func(ctx Context, name string) error {
+				_, err := parallelWithExplicitID(ctx, explicitParallelID, name,
+					[]Branch[int]{{Name: "b", Func: func(Context) (int, error) { return 1, nil }}}, WithMaxConcurrency(1))
+				return err
+			},
+		},
+		{
+			name: "callback", id: explicitCallback, typ: OperationTypeContext, subType: OperationSubTypeCallback,
+			run: func(ctx Context, name string) error {
+				_, err := callbackWithExplicitID[string](ctx, explicitCallback, name, func(StepContext, string) error { return nil })
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/name", func(t *testing.T) {
+			ops := []wireOperation{{
+				Id: hashID(tc.id), Status: "SUCCEEDED", Type: string(tc.typ), SubType: tc.subType, Name: "recorded",
+			}}
+			assertExplicitReplayMismatch(t, tc.run, ops)
+		})
+		t.Run(tc.name+"/type", func(t *testing.T) {
+			otherType := OperationTypeWait
+			if tc.typ == OperationTypeWait {
+				otherType = OperationTypeStep
+			}
+			ops := []wireOperation{{
+				Id: hashID(tc.id), Status: "SUCCEEDED", Type: string(otherType), SubType: tc.subType, Name: "expected",
+			}}
+			assertExplicitReplayMismatch(t, tc.run, ops)
+		})
+		t.Run(tc.name+"/subtype", func(t *testing.T) {
+			ops := []wireOperation{{
+				Id: hashID(tc.id), Status: "SUCCEEDED", Type: string(tc.typ), SubType: "OtherSubType", Name: "expected",
+			}}
+			assertExplicitReplayMismatch(t, tc.run, ops)
+		})
+	}
+}
+
+func assertExplicitReplayMismatch(t *testing.T, run func(Context, string) error, ops []wireOperation) {
+	t.Helper()
+	resp := invokeBatch(t, &fakeLambda{}, batchPayload(`null`, ops...), func(ctx Context, _ any) (string, error) {
+		return "unreachable", run(ctx, "expected")
+	})
 	assertFailed(t, resp)
 	if resp.Error == nil || resp.Error.ErrorType != "NonDeterministicExecutionError" {
 		t.Errorf("error = %+v, want NonDeterministicExecutionError", resp.Error)

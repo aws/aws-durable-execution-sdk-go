@@ -46,8 +46,8 @@ func WaitForCondition[S any](ctx Context, name string, check func(StepContext, S
 }
 
 // waitForCondition is [WaitForCondition] with the operation ID source ids.
-// T1's explicit-ID path uses it to run the existing poll handler under a
-// caller-supplied ID.
+// The internal explicit-ID path uses it to run the existing poll handler under
+// a caller-supplied ID.
 func waitForCondition[S any](ctx Context, name string, ids operationIDSource, check func(StepContext, S) (S, error), cfg ConditionConfig[S]) (S, error) {
 	var zero S
 	ec, ok := ctx.(*execContext)

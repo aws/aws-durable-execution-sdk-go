@@ -355,8 +355,8 @@ func RunInChildContext[O any](ctx Context, name string, fn func(Context) (O, err
 }
 
 // runInChildContext is [RunInChildContext] with the operation ID source ids.
-// T1's explicit-ID path uses it to run the existing child-context handler
-// under a caller-supplied ID.
+// The internal explicit-ID path uses it to run the existing child-context
+// handler under a caller-supplied ID.
 func runInChildContext[O any](ctx Context, name string, ids operationIDSource, fn func(Context) (O, error), opts ...ChildOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)

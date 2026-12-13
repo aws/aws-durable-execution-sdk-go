@@ -208,8 +208,8 @@ func Step[O any](ctx Context, name string, fn func(StepContext) (O, error), opts
 	return step(ctx, name, counterIDSource(), fn, opts...)
 }
 
-// step is [Step] with the operation ID source ids. T1's explicit-ID path uses
-// it to run the existing step handler under a caller-supplied ID.
+// step is [Step] with the operation ID source ids. The internal explicit-ID
+// path uses it to run the existing step handler under a caller-supplied ID.
 func step[O any](ctx Context, name string, ids operationIDSource, fn func(StepContext) (O, error), opts ...StepOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)
