@@ -349,7 +349,7 @@ func TestExplicitIDParallelContainerAndBranches(t *testing.T) {
 	}
 }
 
-func TestExplicitIDCallbackTwoLevelShapeAndReplay(t *testing.T) {
+func TestExplicitIDCallbackOneLevelShapeAndReplay(t *testing.T) {
 	submitterRuns := 0
 	handler := func(ctx Context, _ any) (string, error) {
 		return callbackWithExplicitID[string](ctx, explicitCallback, "approval", func(_ StepContext, callbackID string) error {
@@ -366,45 +366,54 @@ func TestExplicitIDCallbackTwoLevelShapeAndReplay(t *testing.T) {
 	}
 	updates := updateBatch(t, live)
 
-	outer := explicitUpdate(t, updates, explicitCallback, OperationActionStart)
-	if outer.Type != OperationTypeContext || aws.ToString(outer.SubType) != OperationSubTypeCallback || aws.ToString(outer.Name) != "approval" {
-		t.Errorf("outer update = type %s subtype %q name %q", outer.Type, aws.ToString(outer.SubType), aws.ToString(outer.Name))
+	// The explicit ID sits on the native WaitForCallback context itself.
+	contextStart := explicitUpdate(t, updates, explicitCallback, OperationActionStart)
+	if contextStart.Type != OperationTypeContext || aws.ToString(contextStart.SubType) != OperationSubTypeWaitForCallback || aws.ToString(contextStart.Name) != "approval" {
+		t.Errorf("context update = type %s subtype %q name %q", contextStart.Type, aws.ToString(contextStart.SubType), aws.ToString(contextStart.Name))
 	}
-	inner := explicitUpdate(t, updates, explicitCallback+"-1", OperationActionStart)
-	if inner.Type != OperationTypeContext || aws.ToString(inner.SubType) != OperationSubTypeWaitForCallback || aws.ToString(inner.Name) != "approval" {
-		t.Errorf("inner update = type %s subtype %q name %q", inner.Type, aws.ToString(inner.SubType), aws.ToString(inner.Name))
+	if got := aws.ToString(contextStart.ParentId); got != "" {
+		t.Errorf("context ParentId = %q, want empty", got)
 	}
-	if got, want := aws.ToString(inner.ParentId), hashID(explicitCallback); got != want {
-		t.Errorf("inner ParentId = %q, want %q", got, want)
-	}
-	callback := explicitUpdate(t, updates, explicitCallback+"-1-1", OperationActionStart)
+
+	callback := explicitUpdate(t, updates, explicitCallback+"-1", OperationActionStart)
 	if callback.Type != OperationTypeCallback || aws.ToString(callback.SubType) != OperationSubTypeCallback {
 		t.Errorf("callback update = type %s subtype %q", callback.Type, aws.ToString(callback.SubType))
 	}
-	if got, want := aws.ToString(callback.ParentId), hashID(explicitCallback+"-1"); got != want {
+	if got, want := aws.ToString(callback.ParentId), hashID(explicitCallback); got != want {
 		t.Errorf("callback ParentId = %q, want %q", got, want)
 	}
-	submitter := explicitUpdate(t, updates, explicitCallback+"-1-2", OperationActionSucceed)
+	submitter := explicitUpdate(t, updates, explicitCallback+"-2", OperationActionSucceed)
 	if submitter.Type != OperationTypeStep || aws.ToString(submitter.SubType) != OperationSubTypeStep {
 		t.Errorf("submitter update = type %s subtype %q", submitter.Type, aws.ToString(submitter.SubType))
 	}
-	if got, want := aws.ToString(submitter.ParentId), hashID(explicitCallback+"-1"); got != want {
+	if got, want := aws.ToString(submitter.ParentId), hashID(explicitCallback); got != want {
 		t.Errorf("submitter ParentId = %q, want %q", got, want)
 	}
 
-	// Complete the callback between invocations. The outer and inner contexts
-	// stay STARTED, so replay must re-enter them and observe the callback.
+	// There is no outer callback container: the only context is the
+	// WaitForCallback context.
+	for _, u := range updates {
+		if u.Type != OperationTypeContext {
+			continue
+		}
+		if aws.ToString(u.Id) != hashID(explicitCallback) || aws.ToString(u.SubType) != OperationSubTypeWaitForCallback {
+			t.Errorf("unexpected context update: id %q subtype %q", aws.ToString(u.Id), aws.ToString(u.SubType))
+		}
+	}
+
+	// Complete the callback between invocations. The WaitForCallback context
+	// stays STARTED, so replay must re-enter it and observe the callback.
 	ops := replayOpsFromUpdates(updates)
 	found := false
 	for i := range ops {
-		if ops[i].Id == hashID(explicitCallback+"-1-1") {
+		if ops[i].Id == hashID(explicitCallback+"-1") {
 			ops[i].Status = "SUCCEEDED"
 			ops[i].CallbackDetails = &wireCallbackDetails{CallbackId: "cb-1", Result: `approved`}
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("callback operation %q not found in replayed operations", hashID(explicitCallback+"-1-1"))
+		t.Fatalf("callback operation %q not found in replayed operations", hashID(explicitCallback+"-1"))
 	}
 	replay := &fakeLambda{}
 	resp = invokeBatch(t, replay, batchPayload(`null`, ops...), handler)
@@ -472,7 +481,7 @@ type callbackLayerRun struct {
 // handler default is voidOnlySerdes and the callback result serdes is
 // markJSONSerdes. callbackOpID is the positional ID of the callback
 // operation: "1-1" for a native WaitForCallback and
-// explicitCallback+"-1-1" for the explicit path.
+// explicitCallback+"-1" for the explicit path.
 func runExplicitCallbackSerdesCase(t *testing.T, call func(Context, func(StepContext, string) error, ...WaitForCallbackOption) (explicitCallbackPayload, error), callbackOpID, raw string) callbackLayerRun {
 	t.Helper()
 	var got explicitCallbackPayload
@@ -534,12 +543,12 @@ func explicitContextResult(t *testing.T, updates []OperationUpdate, positionalID
 }
 
 // TestExplicitIDCallbackSerdesLayerMatchesNative pins that the explicit-ID
-// callback applies the callback result serdes once at its outer container,
-// exactly as native WaitForCallback applies it at its own context. The
-// handler-default serdes accepts only the submitter step's Void result, so
-// the old path, which marshalled the decoded result with the handler
-// default, fails. Both the live run and replay must return the native value,
-// and every context record must carry the submitted bytes.
+// callback is the native WaitForCallback operation under the supplied ID, so
+// it applies the callback result serdes once, on the live run and on replay.
+// The handler-default serdes accepts only the submitter step's Void result,
+// so a second serialization of the decoded result with the handler default
+// would fail. Both runs must return the native value, and the
+// WaitForCallback context must carry the submitted bytes.
 func TestExplicitIDCallbackSerdesLayerMatchesNative(t *testing.T) {
 	raw := `{"value":"approved"}`
 	native := runExplicitCallbackSerdesCase(t,
@@ -549,7 +558,7 @@ func TestExplicitIDCallbackSerdesLayerMatchesNative(t *testing.T) {
 	explicit := runExplicitCallbackSerdesCase(t,
 		func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (explicitCallbackPayload, error) {
 			return callbackWithExplicitID[explicitCallbackPayload](ctx, explicitCallback, "approval", submitter, opts...)
-		}, explicitCallback+"-1-1", raw)
+		}, explicitCallback+"-1", raw)
 
 	for _, tc := range []struct {
 		name string
@@ -581,13 +590,10 @@ func TestExplicitIDCallbackSerdesLayerMatchesNative(t *testing.T) {
 		t.Errorf("explicit replay result = %s, native = %s", explicit.replay.Result, native.replay.Result)
 	}
 
-	// The outer container, the inner WaitForCallback context, and the
-	// native WaitForCallback context all record the submitted bytes.
+	// The explicit WaitForCallback context and the native WaitForCallback
+	// context record the submitted bytes unchanged.
 	if got := explicitContextResult(t, explicit.liveUpdates, explicitCallback); got != raw {
-		t.Errorf("explicit outer context result = %q, want %q", got, raw)
-	}
-	if got := explicitContextResult(t, explicit.liveUpdates, explicitCallback+"-1"); got != raw {
-		t.Errorf("explicit inner context result = %q, want %q", got, raw)
+		t.Errorf("explicit WaitForCallback context result = %q, want %q", got, raw)
 	}
 	if got := explicitContextResult(t, native.liveUpdates, "1"); got != raw {
 		t.Errorf("native WaitForCallback context result = %q, want %q", got, raw)
@@ -1021,7 +1027,7 @@ func TestExplicitIDCallbackFailureTypesMatchNative(t *testing.T) {
 			explicitLive, explicitReplay := runCallbackFailure(t,
 				func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (string, error) {
 					return callbackWithExplicitID[string](ctx, explicitCallback, "approval", submitter, opts...)
-				}, explicitCallback+"-1-1", tc)
+				}, explicitCallback+"-1", tc)
 
 			for _, result := range []struct {
 				name         string
@@ -1318,7 +1324,7 @@ func TestExplicitIDReplayConsistencyChecks(t *testing.T) {
 			},
 		},
 		{
-			name: "callback", id: explicitCallback, typ: OperationTypeContext, subType: OperationSubTypeCallback,
+			name: "callback", id: explicitCallback, typ: OperationTypeContext, subType: OperationSubTypeWaitForCallback,
 			run: func(ctx Context, name string) error {
 				_, err := callbackWithExplicitID[string](ctx, explicitCallback, name, func(StepContext, string) error { return nil })
 				return err
