@@ -417,6 +417,183 @@ func TestExplicitIDCallbackTwoLevelShapeAndReplay(t *testing.T) {
 	}
 }
 
+// explicitCallbackPayload is a callback result type the handler-default
+// serdes in TestExplicitIDCallbackSerdesLayerMatchesNative rejects.
+type explicitCallbackPayload struct {
+	Value string `json:"value"`
+}
+
+// voidOnlySerdes is a handler-default serdes that accepts only the submitter
+// step's Void result. A path that stores a callback result with the handler
+// default fails with it.
+type voidOnlySerdes struct{}
+
+func (voidOnlySerdes) Marshal(_ context.Context, _ SerdesContext, v any) ([]byte, error) {
+	if _, ok := v.(Void); ok {
+		return []byte(`{}`), nil
+	}
+	return nil, fmt.Errorf("handler default serdes rejects %T", v)
+}
+
+func (voidOnlySerdes) Unmarshal(_ context.Context, _ SerdesContext, _ []byte, v any) error {
+	if _, ok := v.(*Void); ok {
+		return nil
+	}
+	return fmt.Errorf("handler default serdes rejects %T", v)
+}
+
+// markJSONSerdes appends suffix to Value on every Unmarshal, so the number of
+// suffixes in a result shows how many times the callback result serdes ran.
+type markJSONSerdes struct{ suffix string }
+
+func (markJSONSerdes) Marshal(_ context.Context, _ SerdesContext, v any) ([]byte, error) {
+	return json.Marshal(v)
+}
+
+func (s markJSONSerdes) Unmarshal(_ context.Context, _ SerdesContext, data []byte, v any) error {
+	if err := json.Unmarshal(data, v); err != nil {
+		return err
+	}
+	if p, ok := v.(*explicitCallbackPayload); ok {
+		p.Value += s.suffix
+	}
+	return nil
+}
+
+type callbackLayerRun struct {
+	live, replay       batchResp
+	liveErr, replayErr error
+	liveUpdates        []OperationUpdate
+}
+
+// runExplicitCallbackSerdesCase runs call through a first invocation that
+// suspends on the callback, a second invocation that observes the submitted
+// payload, and a third invocation that replays the settled callback. The
+// handler default is voidOnlySerdes and the callback result serdes is
+// markJSONSerdes. callbackOpID is the positional ID of the callback
+// operation: "1-1" for a native WaitForCallback and
+// explicitCallback+"-1-1" for the explicit path.
+func runExplicitCallbackSerdesCase(t *testing.T, call func(Context, func(StepContext, string) error, ...WaitForCallbackOption) (explicitCallbackPayload, error), callbackOpID, raw string) callbackLayerRun {
+	t.Helper()
+	var got explicitCallbackPayload
+	var gotErr error
+	handler := func(ctx Context, _ any) (explicitCallbackPayload, error) {
+		got, gotErr = call(ctx, func(StepContext, string) error { return nil }, WithCallbackSerdes(markJSONSerdes{suffix: "-CB"}))
+		return got, gotErr
+	}
+	invoke := func(fake *fakeLambda, payload []byte) batchResp {
+		t.Helper()
+		got = explicitCallbackPayload{}
+		gotErr = nil
+		h := Wrap(handler, withLambdaAPI(fake), WithSerdes(voidOnlySerdes{}))
+		rawResp, err := h(context.Background(), payload)
+		if err != nil {
+			t.Fatalf("Invoke() error: %v", err)
+		}
+		var resp invocationResponse
+		if err := json.Unmarshal(rawResp, &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		result := ""
+		if resp.Result != nil {
+			result = *resp.Result
+		}
+		return batchResp{Status: resp.Status, Result: result, Error: resp.Error}
+	}
+
+	first := &fakeLambda{}
+	if resp := invoke(first, batchPayload(`null`)); resp.Status != "PENDING" {
+		t.Fatalf("first invocation status = %s, want PENDING (error: %+v)", resp.Status, resp.Error)
+	}
+	ops := replayOpsFromUpdates(updateBatch(t, first))
+	found := false
+	for i := range ops {
+		if ops[i].Id == hashID(callbackOpID) {
+			ops[i].Status = "SUCCEEDED"
+			ops[i].CallbackDetails = &wireCallbackDetails{CallbackId: "cb-1", Result: raw}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("callback operation %q not found in replayed operations", hashID(callbackOpID))
+	}
+
+	liveFake := &fakeLambda{}
+	live := invoke(liveFake, batchPayload(`null`, ops...))
+	liveErr := gotErr
+	liveUpdates := updateBatch(t, liveFake)
+
+	replayOps := mergeExplicitReplayOps(ops, liveUpdates)
+	replay := invoke(&fakeLambda{}, batchPayload(`null`, replayOps...))
+	return callbackLayerRun{live: live, replay: replay, liveErr: liveErr, replayErr: gotErr, liveUpdates: liveUpdates}
+}
+
+func explicitContextResult(t *testing.T, updates []OperationUpdate, positionalID string) string {
+	t.Helper()
+	return aws.ToString(explicitUpdate(t, updates, positionalID, OperationActionSucceed).Payload)
+}
+
+// TestExplicitIDCallbackSerdesLayerMatchesNative pins that the explicit-ID
+// callback applies the callback result serdes once at its outer container,
+// exactly as native WaitForCallback applies it at its own context. The
+// handler-default serdes accepts only the submitter step's Void result, so
+// the old path, which marshalled the decoded result with the handler
+// default, fails. Both the live run and replay must return the native value,
+// and every context record must carry the submitted bytes.
+func TestExplicitIDCallbackSerdesLayerMatchesNative(t *testing.T) {
+	raw := `{"value":"approved"}`
+	native := runExplicitCallbackSerdesCase(t,
+		func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (explicitCallbackPayload, error) {
+			return WaitForCallback[explicitCallbackPayload](ctx, "approval", submitter, opts...)
+		}, "1-1", raw)
+	explicit := runExplicitCallbackSerdesCase(t,
+		func(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (explicitCallbackPayload, error) {
+			return callbackWithExplicitID[explicitCallbackPayload](ctx, explicitCallback, "approval", submitter, opts...)
+		}, explicitCallback+"-1-1", raw)
+
+	for _, tc := range []struct {
+		name string
+		run  callbackLayerRun
+	}{
+		{"native", native},
+		{"explicit", explicit},
+	} {
+		if tc.run.live.Status != "SUCCEEDED" {
+			t.Errorf("%s live status = %s, want SUCCEEDED (error: %+v, handler error: %v)", tc.name, tc.run.live.Status, tc.run.live.Error, tc.run.liveErr)
+		}
+		if tc.run.replay.Status != "SUCCEEDED" {
+			t.Errorf("%s replay status = %s, want SUCCEEDED (error: %+v, handler error: %v)", tc.name, tc.run.replay.Status, tc.run.replay.Error, tc.run.replayErr)
+		}
+		if tc.run.liveErr != nil || tc.run.replayErr != nil {
+			t.Errorf("%s errors = live %v, replay %v; want nil", tc.name, tc.run.liveErr, tc.run.replayErr)
+		}
+	}
+
+	// One suffix proves the callback result serdes ran once per invocation.
+	want := `{"value":"approved-CB"}`
+	if native.live.Result != want || native.replay.Result != want {
+		t.Errorf("native results = live %s, replay %s; want %s", native.live.Result, native.replay.Result, want)
+	}
+	if explicit.live.Result != native.live.Result {
+		t.Errorf("explicit live result = %s, native = %s", explicit.live.Result, native.live.Result)
+	}
+	if explicit.replay.Result != native.replay.Result {
+		t.Errorf("explicit replay result = %s, native = %s", explicit.replay.Result, native.replay.Result)
+	}
+
+	// The outer container, the inner WaitForCallback context, and the
+	// native WaitForCallback context all record the submitted bytes.
+	if got := explicitContextResult(t, explicit.liveUpdates, explicitCallback); got != raw {
+		t.Errorf("explicit outer context result = %q, want %q", got, raw)
+	}
+	if got := explicitContextResult(t, explicit.liveUpdates, explicitCallback+"-1"); got != raw {
+		t.Errorf("explicit inner context result = %q, want %q", got, raw)
+	}
+	if got := explicitContextResult(t, native.liveUpdates, "1"); got != raw {
+		t.Errorf("native WaitForCallback context result = %q, want %q", got, raw)
+	}
+}
+
 func TestExplicitIDOperationsLeaveCounterUntouched(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -868,6 +1045,14 @@ func TestExplicitIDCallbackFailureTypesMatchNative(t *testing.T) {
 			}
 			if fmt.Sprintf("%T", explicitReplay) != fmt.Sprintf("%T", nativeReplay) {
 				t.Errorf("replay error types differ: explicit %T, native %T", explicitReplay, nativeReplay)
+			}
+			// The explicit path must not wrap a live failure differently from
+			// native WaitForCallback, on the first run or on replay.
+			if explicitLive.Error() != nativeLive.Error() {
+				t.Errorf("live error text differs:\n explicit: %v\n native:   %v", explicitLive, nativeLive)
+			}
+			if explicitReplay.Error() != nativeReplay.Error() {
+				t.Errorf("replay error text differs:\n explicit: %v\n native:   %v", explicitReplay, nativeReplay)
 			}
 		})
 	}
