@@ -579,7 +579,7 @@ type explicitCallbackInvocation struct {
 }
 
 type explicitCallbackTrace struct {
-	pending, resume, replay explicitCallbackInvocation
+	pending, resume, replay, terminal explicitCallbackInvocation
 }
 
 func runNativeCallbackForTrace(ctx Context, submitter func(StepContext, string) error, opts ...WaitForCallbackOption) (string, error) {
@@ -590,13 +590,15 @@ func runExplicitCallbackForTrace(ctx Context, submitter func(StepContext, string
 	return callbackWithExplicitID[string](ctx, explicitCallback, "wfcb", submitter, opts...)
 }
 
-// runExplicitCallbackTrace runs a callback through three invocations: a
+// runExplicitCallbackTrace runs a callback through four invocations: a
 // first run that suspends on the callback, a resume that observes the
-// callback result as newly updated, and a replay that observes the same
-// checkpointed result without an updated-operation marker. callbackOpID is
-// the callback operation's positional ID: "1-1" for native WaitForCallback
-// and explicitCallback+"-1" for the explicit path. raw is the callback
-// result payload.
+// callback result as newly updated, a replay that observes the same
+// checkpointed result while the WaitForCallback context is re-entered, and
+// a terminal replay whose initial state has every operation settled, so the
+// WaitForCallback context takes its terminal SUCCEEDED branch.
+// callbackOpID is the callback operation's positional ID: "1-1" for
+// native WaitForCallback and explicitCallback+"-1" for the explicit path.
+// raw is the callback result payload.
 func runExplicitCallbackTrace(t *testing.T, call func(Context, func(StepContext, string) error, ...WaitForCallbackOption) (string, error), callbackOpID, raw string, opts ...WaitForCallbackOption) explicitCallbackTrace {
 	t.Helper()
 	recorder := &explicitLifecycleRecorder{}
@@ -623,14 +625,22 @@ func runExplicitCallbackTrace(t *testing.T, call func(Context, func(StepContext,
 		op.CallbackDetails = &wireCallbackDetails{CallbackId: "cb-1", Result: raw}
 	})
 	resumePayload := withUpdatedOperationIDs(t, batchPayload(`null`, ops...), hashID(callbackOpID))
-	resume := invoke(&fakeLambda{}, resumePayload)
+	resumeFake := &fakeLambda{}
+	resume := invoke(resumeFake, resumePayload)
+	resumeUpdates := updateBatch(t, resumeFake)
 
 	// Replay the state where the callback is settled but the
 	// WaitForCallback context is still STARTED. The callback and submitter
 	// step are terminal at start; the context is re-entered from its
 	// STARTED record.
 	replay := invoke(&fakeLambda{}, batchPayload(`null`, ops...))
-	return explicitCallbackTrace{pending: pending, resume: resume, replay: replay}
+
+	// Replay a completed execution: the resume updates settle the
+	// WaitForCallback context, so this invocation starts with every
+	// operation terminal and the context takes its terminal branch.
+	terminalOps := mergeExplicitReplayOps(ops, resumeUpdates)
+	terminal := invoke(&fakeLambda{}, batchPayload(`null`, terminalOps...))
+	return explicitCallbackTrace{pending: pending, resume: resume, replay: replay, terminal: terminal}
 }
 
 func explicitContextResult(t *testing.T, updates []OperationUpdate, positionalID string) string {
@@ -709,22 +719,25 @@ func TestExplicitIDCallbackSerdesContextMatchesNative(t *testing.T) {
 		{"native", native},
 		{"explicit", explicit},
 	} {
-		if tc.trace.resume.resp.Status != "SUCCEEDED" || tc.trace.replay.resp.Status != "SUCCEEDED" {
-			t.Errorf("%s statuses = resume %s, replay %s; want SUCCEEDED", tc.name, tc.trace.resume.resp.Status, tc.trace.replay.resp.Status)
+		if tc.trace.resume.resp.Status != "SUCCEEDED" || tc.trace.replay.resp.Status != "SUCCEEDED" || tc.trace.terminal.resp.Status != "SUCCEEDED" {
+			t.Errorf("%s statuses = resume %s, replay %s, terminal %s; want SUCCEEDED", tc.name, tc.trace.resume.resp.Status, tc.trace.replay.resp.Status, tc.trace.terminal.resp.Status)
 		}
-		if tc.trace.resume.resp.Result != tc.trace.replay.resp.Result {
-			t.Errorf("%s results = resume %s, replay %s; want equal", tc.name, tc.trace.resume.resp.Result, tc.trace.replay.resp.Result)
+		if tc.trace.resume.resp.Result != tc.trace.replay.resp.Result || tc.trace.replay.resp.Result != tc.trace.terminal.resp.Result {
+			t.Errorf("%s results = resume %s, replay %s, terminal %s; want equal", tc.name, tc.trace.resume.resp.Result, tc.trace.replay.resp.Result, tc.trace.terminal.resp.Result)
 		}
 	}
 
 	// The callback result serdes sees the WaitForCallback context's
 	// operation ID: the counter ID on the native path and the explicit ID
-	// on the explicit path. It runs once on the live resume and once on
-	// replay in both paths.
+	// on the explicit path. It runs exactly once on each invocation that
+	// decodes the result: the live resume, the re-entered replay, and the
+	// terminal replay of the completed execution.
 	assertCallbackSerdesContexts(t, "native", nativeSerdes.contexts,
+		SerdesContext{OperationID: "1", DurableExecutionArn: "arn:test"},
 		SerdesContext{OperationID: "1", DurableExecutionArn: "arn:test"},
 		SerdesContext{OperationID: "1", DurableExecutionArn: "arn:test"})
 	assertCallbackSerdesContexts(t, "explicit", explicitSerdes.contexts,
+		SerdesContext{OperationID: explicitCallback, DurableExecutionArn: "arn:test"},
 		SerdesContext{OperationID: explicitCallback, DurableExecutionArn: "arn:test"},
 		SerdesContext{OperationID: explicitCallback, DurableExecutionArn: "arn:test"})
 }
@@ -1224,8 +1237,8 @@ func TestExplicitIDCallbackReplayOnlySerdesFailureMatchesNative(t *testing.T) {
 	if explicit.replay.err.Error() != native.replay.err.Error() {
 		t.Errorf("replay error text differs:\n explicit: %v\n native:   %v", explicit.replay.err, native.replay.err)
 	}
-	if len(nativeSerdes.contexts) != 2 || len(explicitSerdes.contexts) != 2 {
-		t.Errorf("decode counts = native %d, explicit %d; want 2 each", len(nativeSerdes.contexts), len(explicitSerdes.contexts))
+	if len(nativeSerdes.contexts) != 3 || len(explicitSerdes.contexts) != 3 {
+		t.Errorf("decode counts = native %d, explicit %d; want 3 each", len(nativeSerdes.contexts), len(explicitSerdes.contexts))
 	}
 	if native.replay.resp.Status != "FAILED" || explicit.replay.resp.Status != "FAILED" {
 		t.Errorf("replay statuses = native %s, explicit %s; want FAILED", native.replay.resp.Status, explicit.replay.resp.Status)
@@ -1439,6 +1452,7 @@ func assertExplicitCallbackEventsMatchNative(t *testing.T, native, explicit expl
 		{"pending", native.pending.events, explicit.pending.events},
 		{"resume", native.resume.events, explicit.resume.events},
 		{"replay", native.replay.events, explicit.replay.events},
+		{"terminal", native.terminal.events, explicit.terminal.events},
 	} {
 		got := normalizeExplicitLifecycleEvents(phase.explicit, explicitIDs)
 		want := normalizeExplicitLifecycleEvents(phase.native, nativeIDs)
@@ -1451,7 +1465,8 @@ func assertExplicitCallbackEventsMatchNative(t *testing.T, native, explicit expl
 // assertExplicitCallbackLifecycleShape pins the native event sequence the
 // parity comparison relies on: the context, callback and submitter step
 // start on the first run; the callback and context end on resume; the
-// context is re-entered and ends on replay.
+// context is re-entered and ends on replay. A terminal replay starts with
+// every operation settled, so it emits no lifecycle events.
 func assertExplicitCallbackLifecycleShape(t *testing.T, trace explicitCallbackTrace) {
 	t.Helper()
 	type wantEvent struct {
@@ -1479,6 +1494,7 @@ func assertExplicitCallbackLifecycleShape(t *testing.T, trace explicitCallbackTr
 			{"start", hashID("1"), true},
 			{"end", hashID("1"), false},
 		}},
+		{"terminal", trace.terminal.events, nil},
 	} {
 		if len(tc.events) != len(tc.want) {
 			t.Errorf("%s events = %+v, want %d events", tc.name, tc.events, len(tc.want))
@@ -1504,16 +1520,16 @@ func TestExplicitIDCallbackLifecycleMatchesNative(t *testing.T) {
 		{"native", native},
 		{"explicit", explicit},
 	} {
-		if tc.trace.resume.resp.Status != "SUCCEEDED" || tc.trace.replay.resp.Status != "SUCCEEDED" {
-			t.Errorf("%s statuses = resume %s, replay %s; want SUCCEEDED", tc.name, tc.trace.resume.resp.Status, tc.trace.replay.resp.Status)
+		if tc.trace.resume.resp.Status != "SUCCEEDED" || tc.trace.replay.resp.Status != "SUCCEEDED" || tc.trace.terminal.resp.Status != "SUCCEEDED" {
+			t.Errorf("%s statuses = resume %s, replay %s, terminal %s; want SUCCEEDED", tc.name, tc.trace.resume.resp.Status, tc.trace.replay.resp.Status, tc.trace.terminal.resp.Status)
 		}
-		if tc.trace.resume.err != nil || tc.trace.replay.err != nil {
-			t.Errorf("%s errors = resume %v, replay %v; want nil", tc.name, tc.trace.resume.err, tc.trace.replay.err)
+		if tc.trace.resume.err != nil || tc.trace.replay.err != nil || tc.trace.terminal.err != nil {
+			t.Errorf("%s errors = resume %v, replay %v, terminal %v; want nil", tc.name, tc.trace.resume.err, tc.trace.replay.err, tc.trace.terminal.err)
 		}
 	}
-	if native.resume.resp.Result != explicit.resume.resp.Result || native.replay.resp.Result != explicit.replay.resp.Result {
-		t.Errorf("results differ: native %s/%s, explicit %s/%s",
-			native.resume.resp.Result, native.replay.resp.Result, explicit.resume.resp.Result, explicit.replay.resp.Result)
+	if native.resume.resp.Result != explicit.resume.resp.Result || native.replay.resp.Result != explicit.replay.resp.Result || native.terminal.resp.Result != explicit.terminal.resp.Result {
+		t.Errorf("results differ: native %s/%s/%s, explicit %s/%s/%s",
+			native.resume.resp.Result, native.replay.resp.Result, native.terminal.resp.Result, explicit.resume.resp.Result, explicit.replay.resp.Result, explicit.terminal.resp.Result)
 	}
 	assertExplicitCallbackLifecycleShape(t, native)
 	assertExplicitCallbackEventsMatchNative(t, native, explicit)
