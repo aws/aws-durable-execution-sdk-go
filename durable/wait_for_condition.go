@@ -42,6 +42,13 @@ import (
 // cfg.WaitStrategy is required. When it is nil, WaitForCondition returns an
 // error at the call. It then runs no check and records no operation.
 func WaitForCondition[S any](ctx Context, name string, check func(StepContext, S) (S, error), cfg ConditionConfig[S]) (S, error) {
+	return waitForCondition(ctx, name, counterIDSource(), check, cfg)
+}
+
+// waitForCondition is [WaitForCondition] with the operation ID source ids.
+// The internal explicit-ID path uses it to run the existing poll handler under
+// a caller-supplied ID.
+func waitForCondition[S any](ctx Context, name string, ids operationIDSource, check func(StepContext, S) (S, error), cfg ConditionConfig[S]) (S, error) {
 	var zero S
 	ec, ok := ctx.(*execContext)
 	if !ok {
@@ -57,7 +64,7 @@ func WaitForCondition[S any](ctx Context, name string, check func(StepContext, S
 		serdes = ec.serdesDefaults().serdes
 	}
 
-	id, err := ec.claimOperation(name, OperationSubTypeWaitForCondition)
+	id, err := ids.claim(ec, name, OperationSubTypeWaitForCondition)
 	if err != nil {
 		return zero, err
 	}

@@ -21,6 +21,12 @@ import (
 // call: it records no operation and writes no checkpoint. A duration of one
 // second or more is rounded up to a whole number of seconds.
 func Wait(ctx Context, name string, d time.Duration) error {
+	return wait(ctx, name, counterIDSource(), d)
+}
+
+// wait is [Wait] with the operation ID source ids. The internal explicit-ID
+// path uses it to run the existing wait handler under a caller-supplied ID.
+func wait(ctx Context, name string, ids operationIDSource, d time.Duration) error {
 	ec, ok := ctx.(*execContext)
 	if !ok {
 		return fmt.Errorf("durable: Wait %q: Context was not created by the SDK", name)
@@ -30,7 +36,7 @@ func Wait(ctx Context, name string, d time.Duration) error {
 		return err
 	}
 
-	id, err := ec.claimOperation(name, OperationSubTypeWait)
+	id, err := ids.claim(ec, name, OperationSubTypeWait)
 	if err != nil {
 		return err
 	}

@@ -228,6 +228,15 @@ func createClaimedCallback[O any](ec *execContext, id, name string, options call
 // the WaitForCallback operation. It also accepts [WaitForCallbackOption]
 // values such as [WithSubmitterRetry] that configure the submitter step.
 func WaitForCallback[O any](ctx Context, name string, submitter func(ctx StepContext, callbackID string) error, opts ...WaitForCallbackOption) (O, error) {
+	return waitForCallback[O](ctx, name, counterIDSource(), submitter, opts...)
+}
+
+// waitForCallback is [WaitForCallback] with the ID source selected by the
+// caller. The public API uses the context's counter. The internal explicit-ID
+// API passes the ID supplied by the DAG layer, so the WaitForCallback child
+// context takes that ID directly and the inner callback and submitter step
+// keep their native IDs below it.
+func waitForCallback[O any](ctx Context, name string, ids operationIDSource, submitter func(ctx StepContext, callbackID string) error, opts ...WaitForCallbackOption) (O, error) {
 	var zero O
 	ec, ok := ctx.(*execContext)
 	if !ok {
@@ -250,7 +259,7 @@ func WaitForCallback[O any](ctx Context, name string, submitter func(ctx StepCon
 	// 3. Returns the callback result
 	//
 	// We use the RunInChildContext machinery but with our own subtype.
-	id, err := ec.claimOperation(name, OperationSubTypeWaitForCallback)
+	id, err := ids.claim(ec, name, OperationSubTypeWaitForCallback)
 	if err != nil {
 		return zero, err
 	}
