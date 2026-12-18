@@ -32,6 +32,12 @@ func publicErrorTypeSamples() []error {
 		&NonDeterministicExecutionError{Name: "n", StepID: "1", CurrentType: "STEP", RecordedType: "WAIT"},
 		newSerdesError("s", serdesDirectionMarshal, errors.New("bad json")),
 		&CheckpointError{Err: errors.New("throttled"), scope: ErrorScopeInvocation},
+		&DagInvalidTaskNameError{Name: "d", TaskName: "bad-name"},
+		&DagDuplicateTaskError{Name: "d", TaskName: "same"},
+		&DagForeignDependencyError{Name: "d", TaskName: "b"},
+		&DagCycleError{Name: "d", TaskName: "a"},
+		&DagInvalidTriggerRuleError{Name: "d", TaskName: "a", Rule: AllDone},
+		&DagRegistrationClosedError{Name: "d"},
 	}
 }
 
