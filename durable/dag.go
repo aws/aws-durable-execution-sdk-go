@@ -109,6 +109,9 @@ var errDagNotImplemented = errors.New("durable: DAG scheduling is not implemente
 // release registration is validated and then the DAG fails with an internal
 // not-implemented error. No task operation runs.
 //
+// Inside register and inside a task, use only d and the context the task
+// receives. An operation on an outer context returns ErrWrongContext.
+//
 // EXPERIMENTAL: this function is experimental and may be changed or removed
 // in a future release.
 func Dag(

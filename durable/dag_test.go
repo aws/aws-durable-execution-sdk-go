@@ -68,6 +68,17 @@ func TestDagInvalidTaskNames(t *testing.T) {
 	}
 }
 
+func TestDagInvalidTaskNameReplay(t *testing.T) {
+	exerciseDagRegistrationError(t,
+		func(d *DagBuilder) {
+			registerDagTestTask(d, "bad-name", nil)
+		},
+		func(err error) bool {
+			var target *DagInvalidTaskNameError
+			return errors.As(err, &target)
+		})
+}
+
 func TestDagDuplicateTaskError(t *testing.T) {
 	exerciseDagRegistrationError(t,
 		func(d *DagBuilder) {
