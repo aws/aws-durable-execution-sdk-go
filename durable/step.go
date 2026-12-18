@@ -56,9 +56,11 @@ const (
 	AtMostOncePerRetry = AtMostOnce
 )
 
-// StepOption configures a single step operation. It is an alias for
-// [Option], the DAG task option type.
-type StepOption = Option
+// StepOption configures a single step operation.
+type StepOption interface {
+	Option
+	applyStep(*stepOptions)
+}
 
 // WithRetry sets the step's retry strategy. The default is the
 // [WithDefaultRetryStrategy] value of the handler, or
@@ -157,10 +159,6 @@ type stepOptions struct {
 	serdes    Serdes
 	semantics StepSemantics
 
-	// invalid is set when an option that belongs only to DAG task
-	// registration, such as WithRunIf, is passed to a native operation.
-	invalid error
-
 	// subType is the [WithStepSubType] value while the options are
 	// applied, and the resolved subtype once resolveStepOptions returns.
 	subType string
@@ -179,9 +177,6 @@ func resolveStepOptions(ec *execContext, op, name string, opts []StepOption) (st
 	options := stepOptions{retry: retry, serdes: ec.serdesDefaults().serdes, semantics: ec.defaultStepSemantics}
 	for _, o := range opts {
 		o.applyStep(&options)
-	}
-	if options.invalid != nil {
-		return stepOptions{}, options.invalid
 	}
 	subType, err := resolveOperationSubType(op, name, "WithStepSubType", options.subType, OperationSubTypeStep)
 	if err != nil {

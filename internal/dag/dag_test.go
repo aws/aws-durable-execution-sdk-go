@@ -65,7 +65,65 @@ func TestStepRegistersTypedTasks(t *testing.T) {
 	}
 }
 
-func TestLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
+func TestLateStepFailsDagWithDagRegistrationClosed(t *testing.T) {
+	var dagErr error
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, dagErr = durable.Dag(ctx, "late", func(d *durable.DagBuilder) error {
+			Step(d, "task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			dagcore.CloseAndValidate(d)
+			Step(d, "late-task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			return nil
+		})
+		return "", dagErr
+	}
+	runResult, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runResult.Status != durabletest.Failed {
+		t.Fatalf("status = %s, error = %+v; want FAILED", runResult.Status, runResult.Error)
+	}
+	var closed *durable.DagRegistrationClosedError
+	if !errors.As(dagErr, &closed) {
+		t.Fatalf("Dag() error = %T (%v), want *DagRegistrationClosedError", dagErr, dagErr)
+	}
+	var opErr *durable.OperationError
+	if !errors.As(dagErr, &opErr) {
+		t.Fatalf("Dag() error = %T (%v), want *OperationError through errors.As", dagErr, dagErr)
+	}
+}
+
+func TestLateHandleMethodFailsDagWithDagRegistrationClosed(t *testing.T) {
+	var dagErr error
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, dagErr = durable.Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
+			handle := Step(d, "task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			dagcore.CloseAndValidate(d)
+			handle.After()
+			return nil
+		})
+		return "", dagErr
+	}
+	runResult, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runResult.Status != durabletest.Failed {
+		t.Fatalf("status = %s, error = %+v; want FAILED", runResult.Status, runResult.Error)
+	}
+	var closed *durable.DagRegistrationClosedError
+	if !errors.As(dagErr, &closed) {
+		t.Fatalf("Dag() error = %T (%v), want *DagRegistrationClosedError", dagErr, dagErr)
+	}
+}
+
+// A stored builder used after Dag returned still panics with the typed
+// error. The DAG has already reached its terminal state, so there is no DAG
+// left to fail.
+func TestStoredBuilderLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
 	var recovered any
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var builder *durable.DagBuilder
@@ -101,7 +159,7 @@ func TestLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
 	}
 }
 
-func TestLateHandleMethodPanicsWithDagRegistrationClosed(t *testing.T) {
+func TestStoredBuilderLateHandleMethodPanicsWithDagRegistrationClosed(t *testing.T) {
 	var recovered any
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var handle durable.TaskHandle[int]

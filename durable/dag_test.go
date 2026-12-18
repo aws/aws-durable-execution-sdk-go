@@ -251,36 +251,76 @@ func TestDagErrorsReconstructFromErrorObject(t *testing.T) {
 	}
 }
 
-func TestDagRegistrationClosedErrorReplaysFromCheckpoint(t *testing.T) {
-	message := (&DagRegistrationClosedError{Name: "d"}).Error()
-	ops := []wireOperation{{
-		Id:      hashID("1"),
-		Type:    string(OperationTypeContext),
-		SubType: OperationSubTypeDag,
-		Name:    "d",
-		Status:  "FAILED",
-		ContextDetails: &wireContextDetails{Error: &wireFullError{
-			ErrorType:    dagRegistrationClosedWire,
-			ErrorMessage: message,
-		}},
-	}}
-	fake := &fakeLambda{}
-	var gotErr error
-	handler := func(ctx Context, _ any) (string, error) {
-		_, err := Dag(ctx, "d", func(*DagBuilder) error {
-			t.Fatal("register ran while replaying a failed DAG")
-			return nil
+func TestDagLateRegistrationFailsLiveAndOnReplay(t *testing.T) {
+	cases := map[string]func(*DagBuilder){
+		"step": func(d *DagBuilder) {
+			registerDagTestTask(d, "a", nil)
+			dagcore.CloseAndValidate(d)
+			registerDagTestTask(d, "late", nil)
+		},
+		"handle": func(d *DagBuilder) {
+			a := registerDagTestTaskHandle(d, "a", nil)
+			dagcore.CloseAndValidate(d)
+			a.After()
+		},
+	}
+	for name, late := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := func(fake *fakeLambda, payload []byte, onReplay bool) error {
+				t.Helper()
+				var gotErr error
+				handler := func(ctx Context, _ any) (string, error) {
+					_, err := Dag(ctx, "d", func(d *DagBuilder) error {
+						if onReplay {
+							t.Fatal("register ran while replaying a failed DAG")
+						}
+						late(d)
+						return nil
+					})
+					gotErr = err
+					return "", err
+				}
+				resp := invokeBatch(t, fake, payload, handler)
+				assertFailed(t, resp)
+				return gotErr
+			}
+
+			live := &fakeLambda{}
+			liveErr := run(live, batchPayload(`null`), false)
+			var liveClosed *DagRegistrationClosedError
+			if !errors.As(liveErr, &liveClosed) {
+				t.Fatalf("live error = %T (%v), want *DagRegistrationClosedError", liveErr, liveErr)
+			}
+			assertDagOperationError(t, liveErr, dagRegistrationClosedWire)
+			assertDagFailedRecord(t, live)
+			assertNoTaskOperationEvents(t, live)
+
+			replay := &fakeLambda{}
+			replayErr := run(replay, batchPayload(`null`, mergeExplicitReplayOps(nil, updateBatch(t, live))...), true)
+			var replayClosed *DagRegistrationClosedError
+			if !errors.As(replayErr, &replayClosed) {
+				t.Fatalf("replay error = %T (%v), want *DagRegistrationClosedError", replayErr, replayErr)
+			}
+			assertDagOperationError(t, replayErr, dagRegistrationClosedWire)
 		})
-		gotErr = err
-		return "", err
 	}
-	resp := invokeBatch(t, fake, batchPayload(`null`, ops...), handler)
-	assertFailed(t, resp)
-	var closed *DagRegistrationClosedError
-	if !errors.As(gotErr, &closed) {
-		t.Fatalf("error = %T (%v), want *DagRegistrationClosedError", gotErr, gotErr)
+}
+
+func assertDagFailedRecord(t *testing.T, fake *fakeLambda) {
+	t.Helper()
+	for _, u := range updateBatch(t, fake) {
+		if u.Type != OperationTypeContext || awsString(u.SubType) != OperationSubTypeDag {
+			continue
+		}
+		if u.Action != OperationActionFail {
+			continue
+		}
+		if u.Error == nil || awsString(u.Error.ErrorType) != dagRegistrationClosedWire {
+			t.Fatalf("DAG FAIL error = %#v, want %s", u.Error, dagRegistrationClosedWire)
+		}
+		return
 	}
-	assertDagOperationError(t, gotErr, dagRegistrationClosedWire)
+	t.Fatal("no FAILED DAG container record")
 }
 
 func TestDagGet(t *testing.T) {
@@ -295,36 +335,25 @@ func TestDagGet(t *testing.T) {
 	}
 
 	deps := dagcore.NewDeps()
-	deps.Set(handle, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: 42})
+	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: 42})
 	got, err := Get(deps, handle)
 	if err != nil || got != 42 {
 		t.Fatalf("Get() = %d, %v; want 42, nil", got, err)
 	}
 
 	native := errors.New("boom")
-	deps.Set(handle, dagcore.DepOutcome{Status: dagcore.DepStatusFailed, Err: native})
+	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusFailed, Err: native})
 	if _, err := Get(deps, handle); !errors.Is(err, native) {
 		t.Fatalf("failed Get error = %v, want the native error", err)
 	}
 
-	deps.Set(handle, dagcore.DepOutcome{Status: dagcore.DepStatusSkipped, SkipReason: string(SkipReasonTriggerRule)})
+	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusSkipped, SkipReason: "TRIGGER_RULE"})
 	_, err = Get(deps, handle)
 	if !errors.Is(err, ErrTaskSkipped) {
 		t.Fatalf("skipped Get error = %v, want ErrTaskSkipped", err)
 	}
-	var skipped *TaskSkippedError
-	if !errors.As(err, &skipped) || skipped.TaskName != "fetch" || skipped.Reason != SkipReasonTriggerRule {
-		t.Fatalf("skipped error = %#v, want task fetch and TRIGGER_RULE", skipped)
-	}
-}
-
-func TestWithRunIfRejectedByNativeStep(t *testing.T) {
-	ec := newTestContext(t, nil)
-	_, err := resolveStepOptions(ec, "Step", "native", []StepOption{
-		WithRunIf(func(Deps) bool { return true }),
-	})
-	if err == nil || !strings.Contains(err.Error(), "only valid for DAG task registration") {
-		t.Fatalf("resolveStepOptions error = %v, want WithRunIf rejection", err)
+	if !strings.Contains(err.Error(), `"fetch"`) || !strings.Contains(err.Error(), "TRIGGER_RULE") {
+		t.Fatalf("skipped Get error = %q, want task name and skip reason", err)
 	}
 }
 

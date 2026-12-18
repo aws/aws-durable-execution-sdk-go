@@ -74,9 +74,11 @@ func NewDeps() Deps {
 	return Deps{outcomes: map[*TaskState]DepOutcome{}}
 }
 
-// Set records h's outcome in d.
-func (d *Deps) Set(h AnyHandle, outcome DepOutcome) {
-	if h == nil || h.dagTaskHandle() == nil {
+// SetDep records h's outcome in d. The durable package calls it while it
+// resolves task dependencies. It stays a package function so the exported
+// method set of the aliased Deps does not gain a DAG-internal setter.
+func SetDep(d *Deps, h AnyHandle, outcome DepOutcome) {
+	if d == nil || h == nil || h.dagTaskHandle() == nil {
 		return
 	}
 	if d.outcomes == nil {
@@ -189,6 +191,9 @@ func NewHandle[T any](state *TaskState) Handle[T] {
 func (h Handle[T]) dagTaskHandle() *TaskState { return h.state }
 
 // After adds ordering-only dependencies.
+//
+// EXPERIMENTAL: this method is experimental and may be changed or removed in
+// a future release.
 func (h Handle[T]) After(deps ...AnyHandle) Handle[T] {
 	if h.state == nil || h.state.registration == nil {
 		return h
@@ -211,6 +216,9 @@ func (h Handle[T]) After(deps ...AnyHandle) Handle[T] {
 
 // TriggerRule sets the task's trigger rule. Only ALL_SUCCESS is accepted
 // in this release.
+//
+// EXPERIMENTAL: this method is experimental and may be changed or removed in
+// a future release.
 func (h Handle[T]) TriggerRule(rule TriggerRule) Handle[T] {
 	if h.state == nil || h.state.registration == nil {
 		return h

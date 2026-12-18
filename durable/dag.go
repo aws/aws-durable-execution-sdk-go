@@ -18,6 +18,10 @@ type DagBuilder = dagcore.Builder
 
 // TaskHandle identifies one registered task and carries its result type.
 //
+// After adds ordering-only dependencies and TriggerRule sets the trigger
+// rule. Both methods return the handle, so calls can chain. This release
+// accepts only [AllSuccess].
+//
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
 // a future release.
 type TaskHandle[T any] = dagcore.Handle[T]
@@ -81,42 +85,6 @@ const (
 	NoneFailed TriggerRule = dagcore.NoneFailed
 )
 
-// TriggerRuleAllSuccess is an alias for [AllSuccess].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleAllSuccess = AllSuccess
-
-// TriggerRuleAllDone is an alias for [AllDone].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleAllDone = AllDone
-
-// TriggerRuleAllFailed is an alias for [AllFailed].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleAllFailed = AllFailed
-
-// TriggerRuleAnyFailed is an alias for [AnyFailed].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleAnyFailed = AnyFailed
-
-// TriggerRuleAnySuccess is an alias for [AnySuccess].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleAnySuccess = AnySuccess
-
-// TriggerRuleNoneFailed is an alias for [NoneFailed].
-//
-// EXPERIMENTAL: this constant is experimental and may be changed or removed
-// in a future release.
-const TriggerRuleNoneFailed = NoneFailed
-
 // DagOption configures a DAG operation.
 //
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
@@ -178,7 +146,7 @@ func Dag(
 			bodyErr = fmt.Errorf("durable: Dag %q: register must not be nil", name)
 			return nil, bodyErr
 		}
-		if err := register(builder); err != nil {
+		if err := callDagRegister(builder, register); err != nil {
 			bodyErr = err
 			return nil, err
 		}
@@ -237,6 +205,25 @@ func Dag(
 	return nil, err
 }
 
+// callDagRegister runs register and turns a late-registration panic into
+// the DAG's failure. The blocking child-context path does not recover user
+// panics, so without this recovery a late dag.Step or handle call would
+// escape the DAG body, fail the handler with a plain panic error, and leave
+// the DAG container with no terminal checkpoint. Other panics keep their
+// existing behavior.
+func callDagRegister(builder *DagBuilder, register func(*DagBuilder) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			closed, ok := r.(*DagRegistrationClosedError)
+			if !ok {
+				panic(r)
+			}
+			err = closed
+		}
+	}()
+	return register(builder)
+}
+
 // dagStartStep adapts the internal step starter to the T1 explicit-ID path.
 func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any) (any, error) {
 	context, ok := ctx.(Context)
@@ -284,7 +271,10 @@ func Get[T any](deps Deps, h TaskHandle[T]) (T, error) {
 		}
 		return zero, fmt.Errorf("durable: task %q failed", name)
 	case dagcore.DepStatusSkipped:
-		return zero, &TaskSkippedError{TaskName: name, Reason: SkipReason(outcome.SkipReason)}
+		if outcome.SkipReason != "" {
+			return zero, fmt.Errorf("durable: task %q was skipped: %s: %w", name, outcome.SkipReason, ErrTaskSkipped)
+		}
+		return zero, fmt.Errorf("durable: task %q was skipped: %w", name, ErrTaskSkipped)
 	default:
 		return zero, fmt.Errorf("durable: task %q has no terminal result", name)
 	}
