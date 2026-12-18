@@ -101,8 +101,8 @@ type dagOptions struct{}
 // a future release.
 type DagResult struct{}
 
-// errDagNotImplemented is the single T2 placeholder failure. It is internal
-// and disappears when the scheduler lands.
+// errDagNotImplemented is the placeholder failure until the scheduler is
+// implemented. It is internal and disappears when the scheduler lands.
 var errDagNotImplemented = errors.New("durable: DAG scheduling is not implemented")
 
 // Dag runs a DAG registration as a child context with SubType Dag. In this
@@ -227,7 +227,7 @@ func callDagRegister(builder *DagBuilder, register func(*DagBuilder) error) (err
 	return register(builder)
 }
 
-// dagStartStep adapts the internal step starter to the T1 explicit-ID path.
+// dagStartStep adapts the internal step starter to the explicit-ID path.
 func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any) (any, error) {
 	context, ok := ctx.(Context)
 	if !ok {

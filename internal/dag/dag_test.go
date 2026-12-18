@@ -34,7 +34,7 @@ func TestStepRegistersTypedTasks(t *testing.T) {
 			return nil
 		})
 		if err == nil {
-			t.Fatal("Dag() error = nil, want the T2 not-implemented failure")
+			t.Fatal("Dag() error = nil, want the not-implemented failure")
 		}
 		if got := dagcore.TaskID(builder, "fetch"); got != "1-DAG_NODE_T_fetch" {
 			t.Errorf("fetch task ID = %q, want 1-DAG_NODE_T_fetch", got)
@@ -60,7 +60,7 @@ func TestStepRegistersTypedTasks(t *testing.T) {
 	}
 	for _, op := range result.Operations {
 		if op.Name == "fetch" || op.Name == "doubled" {
-			t.Errorf("task operation %q ran during T2 registration", op.Name)
+			t.Errorf("task operation %q ran during registration", op.Name)
 		}
 	}
 }

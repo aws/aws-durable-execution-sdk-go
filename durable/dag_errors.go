@@ -158,7 +158,7 @@ func (e *DagCycleError) As(target any) bool {
 }
 
 // DagInvalidTriggerRuleError reports a trigger rule that this release does
-// not support. T2 accepts only ALL_SUCCESS.
+// not support. Only ALL_SUCCESS is accepted for now.
 //
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
 // a future release.
