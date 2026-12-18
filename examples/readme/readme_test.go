@@ -72,6 +72,16 @@ var (
 	testFunc  = regexp.MustCompile(`(?m)^func Test\w*\(t \*testing\.T\)`)
 )
 
+// pinnedRequires lists the external modules that the README's complete-file
+// blocks import, at the versions the repository's own go.mod files use. The
+// throwaway module would otherwise resolve the latest release of each, and a
+// new release can require a Go toolchain newer than the repository's minimum.
+var pinnedRequires = []string{
+	"github.com/aws/aws-sdk-go-v2@v1.48.0",
+	"github.com/aws/aws-sdk-go-v2/config@v1.32.30",
+	"github.com/aws/aws-sdk-go-v2/service/sqs@v1.45.1",
+}
+
 // goBlocks returns the Go code blocks of a Markdown document in order.
 func goBlocks(doc string) []block {
 	var blocks []block
@@ -144,9 +154,15 @@ func TestREADMEGoBlocksCompile(t *testing.T) {
 	}
 
 	run("mod", "init", "example.com/readme")
-	run("mod", "edit",
-		"-replace=github.com/aws/aws-durable-execution-sdk-go="+root,
-		"-require=github.com/aws/aws-durable-execution-sdk-go@v0.0.0")
+	modEdit := []string{
+		"mod", "edit",
+		"-replace=github.com/aws/aws-durable-execution-sdk-go=" + root,
+		"-require=github.com/aws/aws-durable-execution-sdk-go@v0.0.0",
+	}
+	for _, req := range pinnedRequires {
+		modEdit = append(modEdit, "-require="+req)
+	}
+	run(modEdit...)
 
 	for i, b := range blocks {
 		dir := filepath.Join(work, fmt.Sprintf("block%02d_line%d", i+1, b.line))
