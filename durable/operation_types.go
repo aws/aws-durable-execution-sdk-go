@@ -75,4 +75,11 @@ const (
 	// recorded for each branch of a [Parallel]. Its type is
 	// [OperationTypeContext], and its parent is the Parallel operation.
 	OperationSubTypeParallelBranch = "ParallelBranch"
+
+	// OperationSubTypeDag is the subtype of the child context a [Dag] runs
+	// its registration in. Its type is [OperationTypeContext].
+	//
+	// EXPERIMENTAL: this constant is experimental and may be changed or
+	// removed in a future release.
+	OperationSubTypeDag = "Dag"
 )

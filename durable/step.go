@@ -58,6 +58,7 @@ const (
 
 // StepOption configures a single step operation.
 type StepOption interface {
+	Option
 	applyStep(*stepOptions)
 }
 
@@ -188,6 +189,10 @@ func resolveStepOptions(ec *execContext, op, name string, opts []StepOption) (st
 type stepOptionFunc func(*stepOptions)
 
 func (f stepOptionFunc) applyStep(o *stepOptions) { f(o) }
+
+func (f stepOptionFunc) applyTask(o *taskOptions) {
+	o.stepOpts = append(o.stepOpts, f)
+}
 
 // Step executes fn as a durable step: its result is checkpointed, and on
 // replay the stored result is returned without re-executing fn. name

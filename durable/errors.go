@@ -120,6 +120,18 @@ func sdkWireErrorType(err error) (string, bool) {
 		return "NonDeterministicExecutionError", true
 	case *CheckpointError:
 		return "CheckpointError", true
+	case *DagInvalidTaskNameError:
+		return dagInvalidTaskNameWire, true
+	case *DagDuplicateTaskError:
+		return dagDuplicateTaskWire, true
+	case *DagForeignDependencyError:
+		return dagForeignDependencyWire, true
+	case *DagCycleError:
+		return dagCycleWire, true
+	case *DagInvalidTriggerRuleError:
+		return dagInvalidTriggerRuleWire, true
+	case *DagRegistrationClosedError:
+		return dagRegistrationClosedWire, true
 	}
 	return "", false
 }
@@ -359,7 +371,7 @@ func (r errorRecord) standIn(sentinel error) *replayedError {
 func (r errorRecord) cause(name string, sentinel error) error {
 	if _, ok := sdkErrorsByWireType[r.errType]; ok {
 		op := OperationError{ErrorType: r.errType, Message: r.message, ErrorData: r.data, StackTrace: r.stackTrace}
-		if r.errType == "PromiseCombinatorError" {
+		if r.errType == "PromiseCombinatorError" || isDagWireType(r.errType) {
 			op.Name = name
 		}
 		return reconstructSDKError(r.errType, op, sentinel)
@@ -800,6 +812,8 @@ var sdkErrorsByWireType = func() map[string]struct{} {
 		&CallbackError{}, &CallbackExternalError{}, &CallbackTimeoutError{}, &CallbackSubmitterError{},
 		&ChildContextError{}, &WaitForConditionError{}, &RetryError{}, &CombinatorError{}, &SerdesError{},
 		&OperationError{}, &BatchError{}, &BatchCompletionError{}, &NonDeterministicExecutionError{},
+		&DagInvalidTaskNameError{}, &DagDuplicateTaskError{}, &DagForeignDependencyError{},
+		&DagCycleError{}, &DagInvalidTriggerRuleError{}, &DagRegistrationClosedError{},
 	} {
 		name, _ := sdkWireErrorType(err)
 		m[name] = struct{}{}
@@ -883,6 +897,18 @@ func reconstructSDKError(wireType string, op OperationError, sentinel error) err
 		return &SerdesError{Operation: op.Name, Err: leaf}
 	case "NonDeterministicExecutionError":
 		return &NonDeterministicExecutionError{Name: op.Name, recordedMessage: rec.message}
+	case dagInvalidTaskNameWire:
+		return &DagInvalidTaskNameError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
+	case dagDuplicateTaskWire:
+		return &DagDuplicateTaskError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
+	case dagForeignDependencyWire:
+		return &DagForeignDependencyError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
+	case dagCycleWire:
+		return &DagCycleError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
+	case dagInvalidTriggerRuleWire:
+		return &DagInvalidTriggerRuleError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
+	case dagRegistrationClosedWire:
+		return &DagRegistrationClosedError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
 	}
 	return leaf
 }
