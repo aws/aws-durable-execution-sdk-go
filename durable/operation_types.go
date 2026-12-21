@@ -76,7 +76,7 @@ const (
 	// [OperationTypeContext], and its parent is the Parallel operation.
 	OperationSubTypeParallelBranch = "ParallelBranch"
 
-	// OperationSubTypeDag is the subtype of the child context a [Dag] runs
+	// OperationSubTypeDag is the subtype of the child context a DAG runs
 	// its registration in. Its type is [OperationTypeContext].
 	//
 	// EXPERIMENTAL: this constant is experimental and may be changed or

@@ -3,7 +3,6 @@ package durable
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aws/aws-durable-execution-sdk-go/internal/dagcore"
 )
@@ -105,7 +104,7 @@ type DagResult struct{}
 // implemented. It is internal and disappears when the scheduler lands.
 var errDagNotImplemented = errors.New("durable: DAG scheduling is not implemented")
 
-// Dag runs a DAG registration as a child context with SubType Dag. In this
+// dag runs a DAG registration as a child context with SubType Dag. In this
 // release registration is validated and then the DAG fails with an internal
 // not-implemented error. No task operation runs.
 //
@@ -114,7 +113,7 @@ var errDagNotImplemented = errors.New("durable: DAG scheduling is not implemente
 //
 // EXPERIMENTAL: this function is experimental and may be changed or removed
 // in a future release.
-func Dag(
+func dag(
 	ctx Context,
 	name string,
 	register func(*DagBuilder) error,
@@ -131,12 +130,10 @@ func Dag(
 		}
 	}
 
-	var bodyErr error
 	_, err := runInChildContext(ec, name, counterIDSource(), func(child Context) (any, error) {
 		childEC, ok := child.(*execContext)
 		if !ok {
-			bodyErr = fmt.Errorf("durable: Dag %q: child context was not created by the SDK", name)
-			return nil, bodyErr
+			return nil, fmt.Errorf("durable: Dag %q: child context was not created by the SDK", name)
 		}
 		builder := dagcore.NewBuilder(
 			child,
@@ -146,12 +143,12 @@ func Dag(
 			func() error { return &DagRegistrationClosedError{Name: name} },
 		)
 		if register == nil {
-			bodyErr = fmt.Errorf("durable: Dag %q: register must not be nil", name)
-			return nil, bodyErr
+			return nil, fmt.Errorf("durable: Dag %q: register must not be nil", name)
 		}
-		if err := callDagRegister(builder, register); err != nil {
-			bodyErr = err
-			return nil, err
+		registerErr := callDagRegister(builder, register)
+		dagcore.CloseAndValidate(builder)
+		if registerErr != nil {
+			return nil, registerErr
 		}
 		for _, taskName := range dagcore.TaskNames(builder) {
 			raw := dagcore.TaskRawOptions(builder, taskName)
@@ -159,8 +156,7 @@ func Dag(
 			if raw != nil {
 				taskOptionValues, ok := raw.([]Option)
 				if !ok {
-					bodyErr = fmt.Errorf("durable: Dag %q task %q has invalid options", name, taskName)
-					return nil, bodyErr
+					return nil, fmt.Errorf("durable: Dag %q task %q has invalid options", name, taskName)
 				}
 				for _, opt := range taskOptionValues {
 					if opt != nil {
@@ -170,42 +166,47 @@ func Dag(
 			}
 			dagcore.SetTaskConfig(builder, taskName, taskOpts.runIf, taskOpts.stepOpts)
 		}
-		dagcore.CloseAndValidate(builder)
 		if info := dagcore.RegistrationError(builder); info != nil {
-			bodyErr = dagErrorFromInfo(info)
-			return nil, bodyErr
+			return nil, dagErrorFromInfo(info)
 		}
-		bodyErr = errDagNotImplemented
-		return nil, bodyErr
-	}, withInternalChildSubType(OperationSubTypeDag))
-
-	// The live run has the exact error value the registration produced.
-	// Returning it here also preserves sentinel identity for ErrWrongContext.
-	if bodyErr != nil {
-		if bodyErr == errDagNotImplemented {
-			return nil, errDagNotImplemented
-		}
-		return nil, bodyErr
-	}
+		return nil, errDagNotImplemented
+	}, WithChildSubType(OperationSubTypeDag))
 	if err == nil {
 		return nil, nil
 	}
-
-	// Replay runs no registration body. The DAG container's checkpoint
-	// carries the original error, and the child-context error rebuilds it.
+	// RunInChildContext builds a ChildContextError from the same failure
+	// record on the first run and on replay. A recorded DAG error stays
+	// matchable as its concrete type; any other failure keeps the child
+	// context error. A checkpoint failure or a suspension reaches here
+	// unchanged.
 	var childErr *ChildContextError
-	if errors.As(err, &childErr) {
-		if childErr.Message == errDagNotImplemented.Error() {
-			return nil, errDagNotImplemented
-		}
-		if childErr.Err != nil && isDagError(childErr.Err) {
-			return nil, childErr.Err
-		}
-		if strings.HasPrefix(childErr.Message, ErrWrongContext.Error()) {
-			return nil, &recordedContextUsageError{message: childErr.Message}
-		}
+	if errors.As(err, &childErr) && childErr.Err != nil && isDagError(childErr.Err) {
+		return nil, childErr.Err
 	}
 	return nil, err
+}
+
+// init installs the internal entry hook. internal/dagcore cannot import
+// durable, so the hook passes the context and options as any values.
+func init() {
+	dagcore.DagEntry = runDAG
+}
+
+// runDAG adapts the internal dagcore hook to the unexported entry point.
+func runDAG(ctx any, name string, register func(*DagBuilder) error, opts []any) (any, error) {
+	options := make([]DagOption, len(opts))
+	for i, raw := range opts {
+		if raw == nil {
+			continue
+		}
+		option, ok := raw.(DagOption)
+		if !ok {
+			return nil, fmt.Errorf("durable: Dag %q: invalid option type %T", name, raw)
+		}
+		options[i] = option
+	}
+	context, _ := ctx.(Context)
+	return dag(context, name, register, options...)
 }
 
 // callDagRegister runs register and turns a late-registration panic into
@@ -282,12 +283,3 @@ func Get[T any](deps Deps, h TaskHandle[T]) (T, error) {
 		return zero, fmt.Errorf("durable: task %q has no terminal result", name)
 	}
 }
-
-// recordedContextUsageError preserves the checkpointed message of a context
-// usage failure while keeping ErrWrongContext matchable on replay.
-type recordedContextUsageError struct {
-	message string
-}
-
-func (e *recordedContextUsageError) Error() string { return e.message }
-func (e *recordedContextUsageError) Unwrap() error { return ErrWrongContext }

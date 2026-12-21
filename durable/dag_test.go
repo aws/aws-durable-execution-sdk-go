@@ -2,6 +2,7 @@ package durable
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -49,7 +50,7 @@ func TestDagInvalidTaskNames(t *testing.T) {
 			fake := &fakeLambda{}
 			var gotErr error
 			handler := func(ctx Context, _ any) (string, error) {
-				_, err := Dag(ctx, "d", func(d *DagBuilder) error {
+				_, err := dag(ctx, "d", func(d *DagBuilder) error {
 					registerDagTestTask(d, name, nil)
 					return nil
 				})
@@ -92,30 +93,72 @@ func TestDagDuplicateTaskError(t *testing.T) {
 }
 
 func TestDagForeignDependencyError(t *testing.T) {
-	exerciseDagRegistrationError(t,
-		func(d *DagBuilder) {
+	cases := map[string]func(*DagBuilder){
+		"zero handle": func(d *DagBuilder) {
 			registerDagTestTask(d, "a", nil)
 			var foreign TaskHandle[int]
 			registerDagTestTask(d, "b", []AnyHandle{foreign})
 		},
-		func(err error) bool {
-			var target *DagForeignDependencyError
-			return errors.As(err, &target)
+		"typed nil in deps": func(d *DagBuilder) {
+			registerDagTestTask(d, "a", nil)
+			var foreign *TaskHandle[int]
+			registerDagTestTask(d, "b", []AnyHandle{foreign})
+		},
+		"typed nil in After": func(d *DagBuilder) {
+			a := registerDagTestTaskHandle(d, "a", nil)
+			var foreign *TaskHandle[int]
+			a.After(foreign)
+		},
+	}
+	for name, register := range cases {
+		t.Run(name, func(t *testing.T) {
+			exerciseDagRegistrationError(t, register,
+				func(err error) bool {
+					var target *DagForeignDependencyError
+					return errors.As(err, &target)
+				})
 		})
+	}
 }
 
 func TestDagCycleError(t *testing.T) {
-	exerciseDagRegistrationError(t,
-		func(d *DagBuilder) {
-			a := registerDagTestTaskHandle(d, "a", nil)
-			b := registerDagTestTaskHandle(d, "b", nil)
-			a.After(b)
-			b.After(a)
+	cases := map[string]struct {
+		register func(*DagBuilder)
+		wantTask string
+	}{
+		"two tasks": {
+			register: func(d *DagBuilder) {
+				a := registerDagTestTaskHandle(d, "a", nil)
+				b := registerDagTestTaskHandle(d, "b", nil)
+				a.After(b)
+				b.After(a)
+			},
+			wantTask: "a",
 		},
-		func(err error) bool {
-			var target *DagCycleError
-			return errors.As(err, &target)
+		"cycle reachable from an earlier task": {
+			register: func(d *DagBuilder) {
+				x := registerDagTestTaskHandle(d, "x", nil)
+				a := registerDagTestTaskHandle(d, "a", nil)
+				b := registerDagTestTaskHandle(d, "b", nil)
+				x.After(a)
+				a.After(b)
+				b.After(a)
+			},
+			wantTask: "a",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			exerciseDagRegistrationError(t, tc.register,
+				func(err error) bool {
+					var target *DagCycleError
+					if !errors.As(err, &target) {
+						return false
+					}
+					return strings.Contains(err.Error(), fmt.Sprintf("dependency cycle includes task %q", tc.wantTask))
+				})
 		})
+	}
 }
 
 func TestDagInvalidTriggerRuleError(t *testing.T) {
@@ -139,7 +182,7 @@ func exerciseDagRegistrationError(t *testing.T, register func(*DagBuilder), chec
 		t.Helper()
 		var gotErr error
 		handler := func(ctx Context, _ any) (string, error) {
-			_, err := Dag(ctx, "d", func(d *DagBuilder) error {
+			_, err := dag(ctx, "d", func(d *DagBuilder) error {
 				if onReplay {
 					t.Fatal("register ran while replaying a failed DAG")
 				}
@@ -167,7 +210,56 @@ func exerciseDagRegistrationError(t *testing.T, register func(*DagBuilder), chec
 	if !check(replayErr) {
 		t.Fatalf("replay error = %T (%v), want the expected DAG error", replayErr, replayErr)
 	}
+	if reflect.TypeOf(replayErr) != reflect.TypeOf(liveErr) {
+		t.Errorf("replay error type = %T, live error type = %T", replayErr, liveErr)
+	}
+	if replayErr.Error() != liveErr.Error() {
+		t.Errorf("replay error = %q, live error = %q", replayErr, liveErr)
+	}
 	assertDagOperationError(t, replayErr, "")
+}
+
+func TestDagRegisterError(t *testing.T) {
+	run := func(fake *fakeLambda, payload []byte, onReplay bool) error {
+		t.Helper()
+		var gotErr error
+		handler := func(ctx Context, _ any) (string, error) {
+			_, err := dag(ctx, "d", func(d *DagBuilder) error {
+				if onReplay {
+					t.Fatal("register ran while replaying a failed DAG")
+				}
+				return errors.New("registration failed")
+			})
+			gotErr = err
+			return "", err
+		}
+		resp := invokeBatch(t, fake, payload, handler)
+		assertFailed(t, resp)
+		return gotErr
+	}
+
+	live := &fakeLambda{}
+	liveErr := run(live, batchPayload(`null`), false)
+	var liveChild *ChildContextError
+	if !errors.As(liveErr, &liveChild) {
+		t.Fatalf("live error = %T (%v), want *ChildContextError", liveErr, liveErr)
+	}
+	if !strings.Contains(liveErr.Error(), "registration failed") {
+		t.Fatalf("live error = %q, want the register error message", liveErr)
+	}
+
+	replay := &fakeLambda{}
+	replayErr := run(replay, batchPayload(`null`, mergeExplicitReplayOps(nil, updateBatch(t, live))...), true)
+	var replayChild *ChildContextError
+	if !errors.As(replayErr, &replayChild) {
+		t.Fatalf("replay error = %T (%v), want *ChildContextError", replayErr, replayErr)
+	}
+	if reflect.TypeOf(replayErr) != reflect.TypeOf(liveErr) {
+		t.Errorf("replay error type = %T, live error type = %T", replayErr, liveErr)
+	}
+	if replayErr.Error() != liveErr.Error() {
+		t.Errorf("replay error = %q, live error = %q", replayErr, liveErr)
+	}
 }
 
 func assertDagOperationError(t *testing.T, err error, wantType string) {
@@ -198,53 +290,13 @@ func awsString(s *string) string {
 	return *s
 }
 
-func TestDagOuterContextOperationFailsWithErrWrongContext(t *testing.T) {
-	run := func(fake *fakeLambda, payload []byte, onReplay bool) error {
-		t.Helper()
-		var contextErr error
-		var dagErr error
-		handler := func(ctx Context, _ any) (string, error) {
-			_, err := Dag(ctx, "d", func(d *DagBuilder) error {
-				if onReplay {
-					t.Fatal("register ran while replaying a failed DAG")
-				}
-				_, contextErr = Step(ctx, "outer", func(StepContext) (string, error) {
-					return "unexpected", nil
-				})
-				return contextErr
-			})
-			if !onReplay && !errors.Is(contextErr, ErrWrongContext) {
-				t.Fatalf("operation error = %v, want ErrWrongContext", contextErr)
-			}
-			dagErr = err
-			return "", err
-		}
-		resp := invokeBatch(t, fake, payload, handler)
-		assertFailed(t, resp)
-		return dagErr
-	}
-
-	live := &fakeLambda{}
-	liveErr := run(live, batchPayload(`null`), false)
-	if !errors.Is(liveErr, ErrWrongContext) {
-		t.Fatalf("live error = %v, want ErrWrongContext", liveErr)
-	}
-	assertNoTaskOperationEvents(t, live)
-
-	replay := &fakeLambda{}
-	replayErr := run(replay, batchPayload(`null`, mergeExplicitReplayOps(nil, updateBatch(t, live))...), true)
-	if !errors.Is(replayErr, ErrWrongContext) {
-		t.Fatalf("replay error = %v, want ErrWrongContext", replayErr)
-	}
-}
-
 func TestDagErrorsReconstructFromErrorObject(t *testing.T) {
 	errs := []error{
-		&DagInvalidTaskNameError{Name: "d", TaskName: "bad-name"},
-		&DagDuplicateTaskError{Name: "d", TaskName: "same"},
-		&DagForeignDependencyError{Name: "d", TaskName: "b"},
-		&DagCycleError{Name: "d", TaskName: "a"},
-		&DagInvalidTriggerRuleError{Name: "d", TaskName: "a", Rule: AllDone},
+		&DagInvalidTaskNameError{Name: "d", recordedMessage: `durable: dag "d": invalid task name "bad-name"`},
+		&DagDuplicateTaskError{Name: "d", recordedMessage: `durable: dag "d": duplicate task name "same"`},
+		&DagForeignDependencyError{Name: "d", recordedMessage: `durable: dag "d": task "b" depends on a foreign or unregistered task handle`},
+		&DagCycleError{Name: "d", recordedMessage: `durable: dag "d": dependency cycle includes task "a"`},
+		&DagInvalidTriggerRuleError{Name: "d", recordedMessage: `durable: dag "d": task "a": trigger rule "ALL_DONE" is not supported; only ALL_SUCCESS is accepted`},
 		&DagRegistrationClosedError{Name: "d"},
 	}
 	for _, live := range errs {
@@ -281,7 +333,7 @@ func TestDagLateRegistrationFailsLiveAndOnReplay(t *testing.T) {
 				t.Helper()
 				var gotErr error
 				handler := func(ctx Context, _ any) (string, error) {
-					_, err := Dag(ctx, "d", func(d *DagBuilder) error {
+					_, err := dag(ctx, "d", func(d *DagBuilder) error {
 						if onReplay {
 							t.Fatal("register ran while replaying a failed DAG")
 						}
@@ -347,6 +399,8 @@ func TestDagGet(t *testing.T) {
 
 	deps := dagcore.NewDeps()
 	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: 42})
+	var nilHandle *TaskHandle[int]
+	dagcore.SetDep(&deps, nilHandle, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: 99})
 	got, err := Get(deps, handle)
 	if err != nil || got != 42 {
 		t.Fatalf("Get() = %d, %v; want 42, nil", got, err)
@@ -370,6 +424,7 @@ func TestDagGet(t *testing.T) {
 
 func TestDagDoesNotExportTaskOrStart(t *testing.T) {
 	forbidden := map[string]bool{
+		"Dag":          true,
 		"Task":         true,
 		"TaskStart":    true,
 		"DagTask":      true,
@@ -381,7 +436,6 @@ func TestDagDoesNotExportTaskOrStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	foundDag := false
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -397,9 +451,6 @@ func TestDagDoesNotExportTaskOrStart(t *testing.T) {
 					if forbidden[decl.Name.Name] {
 						t.Errorf("%s exports %s", path, decl.Name.Name)
 					}
-					if decl.Name.Name == "Dag" {
-						foundDag = true
-					}
 				}
 			case *ast.GenDecl:
 				if decl.Tok != token.TYPE {
@@ -413,8 +464,5 @@ func TestDagDoesNotExportTaskOrStart(t *testing.T) {
 				}
 			}
 		}
-	}
-	if !foundDag {
-		t.Error("durable.Dag is not exported")
 	}
 }

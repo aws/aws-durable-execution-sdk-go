@@ -193,11 +193,6 @@ type childOptions struct {
 	// not supplied. childSubType resolves and validates it.
 	subType string
 
-	// internalSubType marks a subtype reserved for an SDK operation that
-	// the SDK itself is creating, such as a DAG container. It bypasses the
-	// reserved-name check but keeps the syntax and length checks.
-	internalSubType bool
-
 	// virtual is set by [WithChildVirtual]: the child is not checkpointed
 	// itself. See runVirtualChild and runVirtualChildAsync.
 	virtual bool
@@ -226,7 +221,7 @@ func childSubType(name string, options childOptions) (string, error) {
 				name, s, s[i], i)
 		}
 	}
-	if !options.internalSubType && isReservedChildSubType(s) {
+	if isReservedChildSubType(s) {
 		return "", fmt.Errorf("durable: child context %q: WithChildSubType value %q is the subtype of an SDK operation and is reserved",
 			name, s)
 	}
@@ -254,8 +249,7 @@ func isReservedChildSubType(s string) bool {
 		OperationSubTypeMap,
 		OperationSubTypeMapIteration,
 		OperationSubTypeParallel,
-		OperationSubTypeParallelBranch,
-		OperationSubTypeDag:
+		OperationSubTypeParallelBranch:
 		return true
 	}
 	return false
@@ -329,15 +323,6 @@ func childSummaryPayload[O any](name string, summary func(O) string, result O) (
 type childOptionFunc func(*childOptions)
 
 func (f childOptionFunc) applyChild(o *childOptions) { f(o) }
-
-// withInternalChildSubType sets a subtype that the SDK reserves for one of
-// its own operations. User-facing WithChildSubType rejects these values.
-func withInternalChildSubType(subType string) ChildOption {
-	return childOptionFunc(func(o *childOptions) {
-		o.subType = subType
-		o.internalSubType = true
-	})
-}
 
 // failure builds the error a failed child context returns from the record
 // of the error that escaped its body, applying the configured mapper. rec

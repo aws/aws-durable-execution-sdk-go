@@ -14,7 +14,7 @@ import (
 func TestStepRegistersTypedTasks(t *testing.T) {
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var builder *durable.DagBuilder
-		_, err := durable.Dag(ctx, "typed", func(d *durable.DagBuilder) error {
+		_, err := Dag(ctx, "typed", func(d *durable.DagBuilder) error {
 			builder = d
 			fetch := Step(d, "fetch", nil,
 				func(durable.Deps, durable.StepContext) (int, error) {
@@ -35,6 +35,9 @@ func TestStepRegistersTypedTasks(t *testing.T) {
 		})
 		if err == nil {
 			t.Fatal("Dag() error = nil, want the not-implemented failure")
+		}
+		if info := dagcore.RegistrationError(builder); info != nil {
+			t.Fatalf("registration error = %+v, want nil for an acyclic graph", info)
 		}
 		if got := dagcore.TaskID(builder, "fetch"); got != "1-DAG_NODE_T_fetch" {
 			t.Errorf("fetch task ID = %q, want 1-DAG_NODE_T_fetch", got)
@@ -68,7 +71,7 @@ func TestStepRegistersTypedTasks(t *testing.T) {
 func TestLateStepFailsDagWithDagRegistrationClosed(t *testing.T) {
 	var dagErr error
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
-		_, dagErr = durable.Dag(ctx, "late", func(d *durable.DagBuilder) error {
+		_, dagErr = Dag(ctx, "late", func(d *durable.DagBuilder) error {
 			Step(d, "task", nil,
 				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
 			dagcore.CloseAndValidate(d)
@@ -98,7 +101,7 @@ func TestLateStepFailsDagWithDagRegistrationClosed(t *testing.T) {
 func TestLateHandleMethodFailsDagWithDagRegistrationClosed(t *testing.T) {
 	var dagErr error
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
-		_, dagErr = durable.Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
+		_, dagErr = Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
 			handle := Step(d, "task", nil,
 				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
 			dagcore.CloseAndValidate(d)
@@ -127,7 +130,7 @@ func TestStoredBuilderLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
 	var recovered any
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var builder *durable.DagBuilder
-		_, _ = durable.Dag(ctx, "late", func(d *durable.DagBuilder) error {
+		_, _ = Dag(ctx, "late", func(d *durable.DagBuilder) error {
 			builder = d
 			return nil
 		})
@@ -163,7 +166,7 @@ func TestStoredBuilderLateHandleMethodPanicsWithDagRegistrationClosed(t *testing
 	var recovered any
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var handle durable.TaskHandle[int]
-		_, _ = durable.Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
+		_, _ = Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
 			handle = Step(d, "task", nil,
 				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
 			return nil
@@ -184,6 +187,49 @@ func TestStoredBuilderLateHandleMethodPanicsWithDagRegistrationClosed(t *testing
 	if !errors.As(err, &closed) {
 		t.Fatalf("panic = %T (%v), want *DagRegistrationClosedError", err, err)
 	}
+}
+
+func TestStoredBuilderAfterFailingRegisterPanicsWithDagRegistrationClosed(t *testing.T) {
+	var builder *durable.DagBuilder
+	var handle durable.TaskHandle[int]
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, _ = Dag(ctx, "failing", func(d *durable.DagBuilder) error {
+			builder = d
+			handle = Step(d, "task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			return errors.New("registration failed")
+		})
+		return "done", nil
+	}
+	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != durabletest.Succeeded {
+		t.Fatalf("status = %s, error = %+v; want SUCCEEDED", result.Status, result.Error)
+	}
+
+	assertClosed := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			recovered := recover()
+			err, ok := recovered.(error)
+			if !ok {
+				t.Fatalf("%s panic = %#v, want an error", name, recovered)
+			}
+			var closed *durable.DagRegistrationClosedError
+			if !errors.As(err, &closed) {
+				t.Fatalf("%s panic = %T (%v), want *DagRegistrationClosedError", name, err, err)
+			}
+		}()
+		fn()
+	}
+	assertClosed("Step", func() {
+		Step(builder, "late", nil,
+			func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+	})
+	assertClosed("After", func() { handle.After() })
+	assertClosed("TriggerRule", func() { handle.TriggerRule(durable.AllDone) })
 }
 
 func TestDagPackageIsInternal(t *testing.T) {

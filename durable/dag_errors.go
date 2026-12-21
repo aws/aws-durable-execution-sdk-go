@@ -26,12 +26,6 @@ type DagInvalidTaskNameError struct {
 	// Name is the DAG operation name.
 	Name string
 
-	// TaskName is the invalid task name.
-	TaskName string
-
-	// Reason describes the violated rule when the SDK supplied one.
-	Reason string
-
 	recordedMessage string
 	errorData       string
 	stackTrace      []string
@@ -41,10 +35,7 @@ func (e *DagInvalidTaskNameError) Error() string {
 	if e.recordedMessage != "" {
 		return e.recordedMessage
 	}
-	if e.Reason != "" {
-		return fmt.Sprintf("durable: dag %q: invalid task name %q: %s", e.Name, e.TaskName, e.Reason)
-	}
-	return fmt.Sprintf("durable: dag %q: invalid task name %q", e.Name, e.TaskName)
+	return fmt.Sprintf("durable: dag %q: invalid task name", e.Name)
 }
 
 func (e *DagInvalidTaskNameError) operationError() *OperationError {
@@ -65,9 +56,6 @@ type DagDuplicateTaskError struct {
 	// Name is the DAG operation name.
 	Name string
 
-	// TaskName is the duplicated task name.
-	TaskName string
-
 	recordedMessage string
 	errorData       string
 	stackTrace      []string
@@ -77,7 +65,7 @@ func (e *DagDuplicateTaskError) Error() string {
 	if e.recordedMessage != "" {
 		return e.recordedMessage
 	}
-	return fmt.Sprintf("durable: dag %q: duplicate task name %q", e.Name, e.TaskName)
+	return fmt.Sprintf("durable: dag %q: duplicate task name", e.Name)
 }
 
 func (e *DagDuplicateTaskError) operationError() *OperationError {
@@ -98,9 +86,6 @@ type DagForeignDependencyError struct {
 	// Name is the DAG operation name.
 	Name string
 
-	// TaskName is the task that declares the foreign dependency.
-	TaskName string
-
 	recordedMessage string
 	errorData       string
 	stackTrace      []string
@@ -110,7 +95,7 @@ func (e *DagForeignDependencyError) Error() string {
 	if e.recordedMessage != "" {
 		return e.recordedMessage
 	}
-	return fmt.Sprintf("durable: dag %q: task %q depends on a foreign or unregistered task handle", e.Name, e.TaskName)
+	return fmt.Sprintf("durable: dag %q: foreign or unregistered task handle", e.Name)
 }
 
 func (e *DagForeignDependencyError) operationError() *OperationError {
@@ -130,9 +115,6 @@ type DagCycleError struct {
 	// Name is the DAG operation name.
 	Name string
 
-	// TaskName is one task in the cycle.
-	TaskName string
-
 	recordedMessage string
 	errorData       string
 	stackTrace      []string
@@ -141,9 +123,6 @@ type DagCycleError struct {
 func (e *DagCycleError) Error() string {
 	if e.recordedMessage != "" {
 		return e.recordedMessage
-	}
-	if e.TaskName != "" {
-		return fmt.Sprintf("durable: dag %q: dependency cycle includes task %q", e.Name, e.TaskName)
 	}
 	return fmt.Sprintf("durable: dag %q: dependency cycle", e.Name)
 }
@@ -166,12 +145,6 @@ type DagInvalidTriggerRuleError struct {
 	// Name is the DAG operation name.
 	Name string
 
-	// TaskName is the task that received the rule.
-	TaskName string
-
-	// Rule is the rejected trigger rule.
-	Rule TriggerRule
-
 	recordedMessage string
 	errorData       string
 	stackTrace      []string
@@ -181,7 +154,7 @@ func (e *DagInvalidTriggerRuleError) Error() string {
 	if e.recordedMessage != "" {
 		return e.recordedMessage
 	}
-	return fmt.Sprintf("durable: dag %q: task %q: trigger rule %q is not supported; only ALL_SUCCESS is accepted", e.Name, e.TaskName, e.Rule)
+	return fmt.Sprintf("durable: dag %q: trigger rule is not supported; only ALL_SUCCESS is accepted", e.Name)
 }
 
 func (e *DagInvalidTriggerRuleError) operationError() *OperationError {
@@ -266,15 +239,35 @@ func dagErrorFromInfo(info *dagcore.ErrorInfo) error {
 	}
 	switch info.Kind {
 	case dagcore.ErrorInvalidTaskName:
-		return &DagInvalidTaskNameError{Name: info.Name, TaskName: info.TaskName, Reason: info.Detail}
+		err := &DagInvalidTaskNameError{Name: info.Name}
+		if info.Detail != "" {
+			err.recordedMessage = fmt.Sprintf("durable: dag %q: invalid task name %q: %s", info.Name, info.TaskName, info.Detail)
+		} else {
+			err.recordedMessage = fmt.Sprintf("durable: dag %q: invalid task name %q", info.Name, info.TaskName)
+		}
+		return err
 	case dagcore.ErrorDuplicateTask:
-		return &DagDuplicateTaskError{Name: info.Name, TaskName: info.TaskName}
+		return &DagDuplicateTaskError{
+			Name:            info.Name,
+			recordedMessage: fmt.Sprintf("durable: dag %q: duplicate task name %q", info.Name, info.TaskName),
+		}
 	case dagcore.ErrorForeignDependency:
-		return &DagForeignDependencyError{Name: info.Name, TaskName: info.TaskName}
+		return &DagForeignDependencyError{
+			Name:            info.Name,
+			recordedMessage: fmt.Sprintf("durable: dag %q: task %q depends on a foreign or unregistered task handle", info.Name, info.TaskName),
+		}
 	case dagcore.ErrorCycle:
-		return &DagCycleError{Name: info.Name, TaskName: info.TaskName}
+		err := &DagCycleError{Name: info.Name}
+		if info.TaskName != "" {
+			err.recordedMessage = fmt.Sprintf("durable: dag %q: dependency cycle includes task %q", info.Name, info.TaskName)
+		}
+		return err
 	case dagcore.ErrorUnsupportedTriggerRule:
-		return &DagInvalidTriggerRuleError{Name: info.Name, TaskName: info.TaskName, Rule: TriggerRule(info.Rule)}
+		return &DagInvalidTriggerRuleError{
+			Name: info.Name,
+			recordedMessage: fmt.Sprintf("durable: dag %q: task %q: trigger rule %q is not supported; only ALL_SUCCESS is accepted",
+				info.Name, info.TaskName, TriggerRule(info.Rule)),
+		}
 	case dagcore.ErrorLateRegistration:
 		return &DagRegistrationClosedError{Name: info.Name}
 	}

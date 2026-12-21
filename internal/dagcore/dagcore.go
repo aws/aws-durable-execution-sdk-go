@@ -8,6 +8,7 @@ package dagcore
 
 import (
 	"errors"
+	"reflect"
 	"regexp"
 )
 
@@ -78,13 +79,14 @@ func NewDeps() Deps {
 // resolves task dependencies. It stays a package function so the exported
 // method set of the aliased Deps does not gain a DAG-internal setter.
 func SetDep(d *Deps, h AnyHandle, outcome DepOutcome) {
-	if d == nil || h == nil || h.dagTaskHandle() == nil {
+	state := handleState(h)
+	if d == nil || state == nil {
 		return
 	}
 	if d.outcomes == nil {
 		d.outcomes = map[*TaskState]DepOutcome{}
 	}
-	d.outcomes[h.dagTaskHandle()] = outcome
+	d.outcomes[state] = outcome
 }
 
 // LookupDep returns h's outcome. It returns false when h has no entry.
@@ -236,11 +238,25 @@ func (h Handle[T]) TriggerRule(rule TriggerRule) Handle[T] {
 	return h
 }
 
+// handleState returns h's task state, or nil when h is a nil interface or a
+// typed nil handle. Calling a value-receiver method on a typed nil pointer
+// panics, so the nil pointer is rejected before the method call.
+func handleState(h AnyHandle) *TaskState {
+	if h == nil {
+		return nil
+	}
+	value := reflect.ValueOf(h)
+	if value.Kind() == reflect.Pointer && value.IsNil() {
+		return nil
+	}
+	return h.dagTaskHandle()
+}
+
 func (b *Builder) registeredState(h AnyHandle) (*TaskState, bool) {
-	if b == nil || h == nil {
+	if b == nil {
 		return nil, false
 	}
-	state := h.dagTaskHandle()
+	state := handleState(h)
 	if state == nil || state.registration != b.registration || !state.registered {
 		return nil, false
 	}
@@ -357,31 +373,33 @@ func CloseAndValidate(b *Builder) {
 		visited  = 2
 	)
 	color := map[*TaskState]int{}
-	var visit func(*TaskState) bool
-	visit = func(task *TaskState) bool {
+	// visit returns the task that closes a cycle, or nil when the graph
+	// below task is acyclic.
+	var visit func(*TaskState) *TaskState
+	visit = func(task *TaskState) *TaskState {
 		switch color[task] {
 		case visiting:
-			return false
+			return task
 		case visited:
-			return true
+			return nil
 		}
 		color[task] = visiting
 		for _, next := range task.deps {
-			if !visit(next) {
-				return false
+			if cycle := visit(next); cycle != nil {
+				return cycle
 			}
 		}
 		for _, next := range task.after {
-			if !visit(next) {
-				return false
+			if cycle := visit(next); cycle != nil {
+				return cycle
 			}
 		}
 		color[task] = visited
-		return true
+		return nil
 	}
 	for _, task := range b.registration.order {
-		if !visit(task) {
-			b.setError(ErrorCycle, task.name, "", "")
+		if cycle := visit(task); cycle != nil {
+			b.setError(ErrorCycle, cycle.name, "", "")
 			return
 		}
 	}

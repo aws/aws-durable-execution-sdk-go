@@ -32,11 +32,11 @@ func publicErrorTypeSamples() []error {
 		&NonDeterministicExecutionError{Name: "n", StepID: "1", CurrentType: "STEP", RecordedType: "WAIT"},
 		newSerdesError("s", serdesDirectionMarshal, errors.New("bad json")),
 		&CheckpointError{Err: errors.New("throttled"), scope: ErrorScopeInvocation},
-		&DagInvalidTaskNameError{Name: "d", TaskName: "bad-name"},
-		&DagDuplicateTaskError{Name: "d", TaskName: "same"},
-		&DagForeignDependencyError{Name: "d", TaskName: "b"},
-		&DagCycleError{Name: "d", TaskName: "a"},
-		&DagInvalidTriggerRuleError{Name: "d", TaskName: "a", Rule: AllDone},
+		&DagInvalidTaskNameError{Name: "d", recordedMessage: `durable: dag "d": invalid task name "bad-name"`},
+		&DagDuplicateTaskError{Name: "d", recordedMessage: `durable: dag "d": duplicate task name "same"`},
+		&DagForeignDependencyError{Name: "d", recordedMessage: `durable: dag "d": task "b" depends on a foreign or unregistered task handle`},
+		&DagCycleError{Name: "d", recordedMessage: `durable: dag "d": dependency cycle includes task "a"`},
+		&DagInvalidTriggerRuleError{Name: "d", recordedMessage: `durable: dag "d": task "a": trigger rule "ALL_DONE" is not supported; only ALL_SUCCESS is accepted`},
 		&DagRegistrationClosedError{Name: "d"},
 	}
 }

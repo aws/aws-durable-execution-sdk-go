@@ -78,6 +78,29 @@ const (
 	NoneFailed = durable.NoneFailed
 )
 
+// Dag runs a DAG registration as a child context. It is the entry point
+// while the public durable.Dag export is withheld.
+//
+// EXPERIMENTAL: this function is experimental and may be changed or removed
+// in a future release.
+func Dag(
+	ctx durable.Context,
+	name string,
+	register func(*durable.DagBuilder) error,
+	opts ...durable.DagOption,
+) (*durable.DagResult, error) {
+	rawOpts := make([]any, len(opts))
+	for i, opt := range opts {
+		rawOpts[i] = opt
+	}
+	result, err := dagcore.DagEntry(ctx, name, register, rawOpts)
+	if err != nil {
+		return nil, err
+	}
+	dagResult, _ := result.(*durable.DagResult)
+	return dagResult, nil
+}
+
 // Step registers a step task named name. deps supplies the task's data
 // dependencies. fn receives the resolved dependencies first, including
 // when there are none.
