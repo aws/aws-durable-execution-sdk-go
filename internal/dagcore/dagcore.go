@@ -232,9 +232,9 @@ func (h Handle[T]) TriggerRule(rule TriggerRule) Handle[T] {
 	}
 	if rule != AllSuccess {
 		b.setError(ErrorUnsupportedTriggerRule, h.state.name, "", string(rule))
-		return h
 	}
-	h.state.triggerRule = rule
+	// AllSuccess is the only accepted rule and every task starts with it,
+	// so an accepted call changes no state.
 	return h
 }
 

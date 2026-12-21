@@ -161,6 +161,24 @@ func TestDagCycleError(t *testing.T) {
 	}
 }
 
+// A register function that recovers the late-registration panic and returns
+// nil still fails the DAG with the recorded registration error.
+func TestDagRecoveredLateRegistrationFailsDag(t *testing.T) {
+	exerciseDagRegistrationError(t,
+		func(d *DagBuilder) {
+			registerDagTestTask(d, "a", nil)
+			dagcore.CloseAndValidate(d)
+			func() {
+				defer func() { _ = recover() }()
+				registerDagTestTask(d, "late", nil)
+			}()
+		},
+		func(err error) bool {
+			var target *DagRegistrationClosedError
+			return errors.As(err, &target)
+		})
+}
+
 func TestDagInvalidTriggerRuleError(t *testing.T) {
 	exerciseDagRegistrationError(t,
 		func(d *DagBuilder) {

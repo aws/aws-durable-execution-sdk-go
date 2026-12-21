@@ -232,6 +232,35 @@ func TestStoredBuilderAfterFailingRegisterPanicsWithDagRegistrationClosed(t *tes
 	assertClosed("TriggerRule", func() { handle.TriggerRule(durable.AllDone) })
 }
 
+func TestHandleMethodsReturnTheSameHandle(t *testing.T) {
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, _ = Dag(ctx, "chain", func(d *durable.DagBuilder) error {
+			first := Step(d, "first", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			second := Step(d, "second", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			if got := second.After(first); got != second {
+				t.Errorf("After returned %#v, want the same handle", got)
+			}
+			if got := second.TriggerRule(durable.AllSuccess); got != second {
+				t.Errorf("TriggerRule returned %#v, want the same handle", got)
+			}
+			if got := second.After(first).TriggerRule(durable.AllSuccess); got != second {
+				t.Errorf("chained call returned %#v, want the same handle", got)
+			}
+			return nil
+		})
+		return "done", nil
+	}
+	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != durabletest.Succeeded {
+		t.Fatalf("status = %s, error = %+v; want SUCCEEDED", result.Status, result.Error)
+	}
+}
+
 func TestDagPackageIsInternal(t *testing.T) {
 	cmd := exec.Command("go", "list", "./...")
 	cmd.Dir = "../.."
