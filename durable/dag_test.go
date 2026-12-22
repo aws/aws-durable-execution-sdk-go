@@ -476,6 +476,9 @@ func TestDagLateRegistrationFailsLiveAndOnReplay(t *testing.T) {
 			if !errors.As(replayErr, &replayClosed) {
 				t.Fatalf("replay error = %T (%v), want *DagRegistrationClosedError", replayErr, replayErr)
 			}
+			if liveClosed.Name != "d" || replayClosed.Name != liveClosed.Name {
+				t.Fatalf("Name live = %q, replay = %q; want both %q", liveClosed.Name, replayClosed.Name, "d")
+			}
 			assertDagOperationError(t, replayErr, dagRegistrationClosedWire)
 		})
 	}

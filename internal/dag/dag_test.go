@@ -376,17 +376,18 @@ func TestDagPackageIsInternal(t *testing.T) {
 
 func TestStoredStepStartRunsUnderTheTaskID(t *testing.T) {
 	var got any
-	var startErr error
+	var startErr, missingErr error
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var builder *durable.DagBuilder
 		_, _ = Dag(ctx, "d", func(d *durable.DagBuilder) error {
 			builder = d
 			Step(d, "fetch", nil, func(durable.Deps, durable.StepContext) (int, error) {
 				return 21, nil
-			})
+			}, durable.WithStepSubType("DagProbe"))
 			return nil
 		})
 		got, startErr = dagcore.RunTaskStart(builder, "fetch", ctx, dagcore.NewDeps())
+		_, missingErr = dagcore.RunTaskStart(builder, "missing", ctx, dagcore.NewDeps())
 		return "done", nil
 	}
 	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
@@ -396,12 +397,18 @@ func TestStoredStepStartRunsUnderTheTaskID(t *testing.T) {
 	if startErr != nil || fmt.Sprint(got) != "21" {
 		t.Fatalf("stored start = %v, %v; want 21, nil", got, startErr)
 	}
+	if missingErr == nil {
+		t.Fatal("RunTaskStart(missing) error = nil, want an unknown-task error")
+	}
 	sum := md5.Sum([]byte("1-DAG_NODE_T_fetch"))
 	wantID := hex.EncodeToString(sum[:])[:16]
 	for _, op := range result.Operations {
 		if op.Name == "fetch" {
 			if op.Type != "STEP" || op.ID != wantID {
 				t.Fatalf("fetch operation = type %s id %s, want STEP %s", op.Type, op.ID, wantID)
+			}
+			if op.SubType != "DagProbe" {
+				t.Fatalf("fetch SubType = %q, want DagProbe", op.SubType)
 			}
 			return
 		}
