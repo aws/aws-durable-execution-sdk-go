@@ -444,6 +444,7 @@ func subTypeValidationCases(def string) []subTypeValidationCase {
 	cases := []subTypeValidationCase{
 		{"empty selects default", "", "", def},
 		{"default constant", def, "", def},
+		{"dag subtype", OperationSubTypeDag, "", OperationSubTypeDag},
 		{"one character", "a", "", "a"},
 		{"all accepted characters", "Az09-_", "", "Az09-_"},
 		{"maximum length", strings.Repeat("s", 32), "", strings.Repeat("s", 32)},
