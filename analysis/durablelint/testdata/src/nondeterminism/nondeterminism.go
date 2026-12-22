@@ -160,6 +160,18 @@ func genericMapAlias[M ~map[string]int](ctx durable.Context, event M) {
 type mapA map[string]int
 type mapB map[string]int
 
+func genericMapKeyValue[M ~map[K]V, K comparable, V any](ctx durable.Context, event M) {
+	for range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, "item", work)
+	}
+}
+
+func genericNamedMap[M mapA](ctx durable.Context, event M) {
+	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
+		_, _ = durable.Step(ctx, k, work)
+	}
+}
+
 func genericMapUnion[M mapA | mapB](ctx durable.Context, event M) {
 	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
 		_, _ = durable.Step(ctx, k, work)
@@ -177,7 +189,7 @@ func genericMapEmbedded[M embeddedMapConstraint](ctx durable.Context, event M) {
 
 // Neither embedded union is map-only, but their intersection is.
 func genericMapIntersection[M interface {
-	~map[string]int | ~[]int
+	~map[int]int | ~map[string]int | ~[]int
 	~map[string]int | ~[]string
 }](ctx durable.Context, event M) {
 	for k := range event { // want `range over a map creates durable operation durable.Step in a randomized order`
