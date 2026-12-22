@@ -8,6 +8,7 @@ package dagcore
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 )
@@ -153,14 +154,6 @@ func NewBuilder(ctx any, name, id string, startStep StartStepFunc, lateError fun
 		tasks:   map[string]*TaskState{},
 	}
 	return b
-}
-
-// Context returns the DAG child context.
-func Context(b *Builder) any {
-	if b == nil {
-		return nil
-	}
-	return b.context
 }
 
 // AnyHandle is the non-generic view of a TaskHandle.
@@ -461,6 +454,19 @@ func TaskID(b *Builder, name string) string {
 		return task.id
 	}
 	return ""
+}
+
+// RunTaskStart runs the stored start of the named task with the task's ID
+// and native options. It returns an error when no task has that name.
+func RunTaskStart(b *Builder, name string, ctx any, deps Deps) (any, error) {
+	if b == nil || b.registration == nil {
+		return nil, errRegistrationClosed
+	}
+	task := b.registration.tasks[name]
+	if task == nil || task.start == nil {
+		return nil, fmt.Errorf("dag %q: no task %q", b.name, name)
+	}
+	return task.start(ctx, task.id, deps, task.native)
 }
 
 // StartStep runs the task's native step operation through the explicit-ID

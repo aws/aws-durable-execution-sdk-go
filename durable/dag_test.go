@@ -146,6 +146,16 @@ func TestDagCycleError(t *testing.T) {
 			},
 			wantTask: "a",
 		},
+		"cycle through a data dependency": {
+			register: func(d *DagBuilder) {
+				v2 := registerDagTestTaskHandle(d, "v2", nil)
+				v1 := registerDagTestTaskHandle(d, "v1", []AnyHandle{v2})
+				v0 := registerDagTestTaskHandle(d, "v0", nil)
+				v0.After(v1)
+				v2.After(v0)
+			},
+			wantTask: "v2",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -294,7 +304,32 @@ func exerciseDagRegistrationError(t *testing.T, register func(*DagBuilder), chec
 	if replayErr.Error() != liveErr.Error() {
 		t.Errorf("replay error = %q, live error = %q", replayErr, liveErr)
 	}
+	if got, want := dagErrorName(replayErr), dagErrorName(liveErr); got != want || want != "d" {
+		t.Errorf("replay error Name = %q, live error Name = %q, want %q", got, want, "d")
+	}
 	assertDagOperationError(t, replayErr, "")
+}
+
+// dagErrorName returns the DAG name carried by a DAG registration error.
+func dagErrorName(err error) string {
+	var invalidName *DagInvalidTaskNameError
+	var duplicate *DagDuplicateTaskError
+	var foreign *DagForeignDependencyError
+	var cycle *DagCycleError
+	var closed *DagRegistrationClosedError
+	switch {
+	case errors.As(err, &invalidName):
+		return invalidName.Name
+	case errors.As(err, &duplicate):
+		return duplicate.Name
+	case errors.As(err, &foreign):
+		return foreign.Name
+	case errors.As(err, &cycle):
+		return cycle.Name
+	case errors.As(err, &closed):
+		return closed.Name
+	}
+	return ""
 }
 
 func TestDagRegisterError(t *testing.T) {

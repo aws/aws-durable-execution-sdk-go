@@ -1,7 +1,10 @@
 package dag
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -368,5 +371,57 @@ func TestDagPackageIsInternal(t *testing.T) {
 	}
 	if !foundInternal {
 		t.Errorf("internal dag package not found in go list output:\n%s", out)
+	}
+}
+
+func TestStoredStepStartRunsUnderTheTaskID(t *testing.T) {
+	var got any
+	var startErr error
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		var builder *durable.DagBuilder
+		_, _ = Dag(ctx, "d", func(d *durable.DagBuilder) error {
+			builder = d
+			Step(d, "fetch", nil, func(durable.Deps, durable.StepContext) (int, error) {
+				return 21, nil
+			})
+			return nil
+		})
+		got, startErr = dagcore.RunTaskStart(builder, "fetch", ctx, dagcore.NewDeps())
+		return "done", nil
+	}
+	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startErr != nil || fmt.Sprint(got) != "21" {
+		t.Fatalf("stored start = %v, %v; want 21, nil", got, startErr)
+	}
+	sum := md5.Sum([]byte("1-DAG_NODE_T_fetch"))
+	wantID := hex.EncodeToString(sum[:])[:16]
+	for _, op := range result.Operations {
+		if op.Name == "fetch" {
+			if op.Type != "STEP" || op.ID != wantID {
+				t.Fatalf("fetch operation = type %s id %s, want STEP %s", op.Type, op.ID, wantID)
+			}
+			return
+		}
+	}
+	t.Fatal("stored start recorded no fetch step")
+}
+
+func TestDagSkipsNilOption(t *testing.T) {
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, err := Dag(ctx, "d", func(*durable.DagBuilder) error { return nil }, nil)
+		if err == nil {
+			t.Error("Dag() error = nil, want the not-implemented failure")
+		}
+		return "done", nil
+	}
+	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != durabletest.Succeeded {
+		t.Fatalf("status = %s, error = %+v; want SUCCEEDED", result.Status, result.Error)
 	}
 }

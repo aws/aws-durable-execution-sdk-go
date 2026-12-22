@@ -140,6 +140,10 @@ func TestForeignDependencyForms(t *testing.T) {
 			if info.Kind != ErrorForeignDependency {
 				t.Fatalf("panic kind = %s, want %s", info.Kind, ErrorForeignDependency)
 			}
+			CloseAndValidate(b)
+			if got := RegistrationError(b); got != nil {
+				t.Fatalf("registration error = %+v, want nil after a caught foreign dependency", got)
+			}
 		})
 	}
 }

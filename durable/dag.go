@@ -14,6 +14,9 @@ import (
 // Do not keep the DAG context after register returns. A task method called
 // after that throws DagRegistrationClosedError.
 //
+// Do not catch errors from DAG task methods inside register. A caught
+// registration error leaves the DAG in a state the SDK does not check.
+//
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
 // a future release.
 type DagBuilder = dagcore.Builder
@@ -164,16 +167,11 @@ func init() {
 
 // runDAG adapts the internal dagcore hook to the unexported entry point.
 func runDAG(ctx any, name string, register func(*DagBuilder) error, opts []any) (any, error) {
+	// internal/dag.Dag passes only DagOption values, so a nil entry stays a
+	// nil option and dag skips it.
 	options := make([]DagOption, len(opts))
 	for i, raw := range opts {
-		if raw == nil {
-			continue
-		}
-		option, ok := raw.(DagOption)
-		if !ok {
-			return nil, fmt.Errorf("durable: Dag %q: invalid option type %T", name, raw)
-		}
-		options[i] = option
+		options[i], _ = raw.(DagOption)
 	}
 	context, _ := ctx.(Context)
 	return dag(context, name, register, options...)
