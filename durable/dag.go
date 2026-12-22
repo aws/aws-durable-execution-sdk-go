@@ -3,6 +3,7 @@ package durable
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/aws/aws-durable-execution-sdk-go/internal/dagcore"
 )
@@ -130,6 +131,20 @@ func dag(
 		}
 	}
 
+	// ended is set once the DAG operation returns. A task call through a
+	// stored reference after that has no DAG left to fail, so it records
+	// the error on the execution, which then fails even if the caller
+	// recovers the panic.
+	var ended atomic.Bool
+	lateError := func() error {
+		err := &DagRegistrationClosedError{Name: name}
+		if ended.Load() {
+			ec.state.recordFatal(err)
+		}
+		return err
+	}
+	defer ended.Store(true)
+
 	_, err := runInChildContext(ec, name, counterIDSource(), func(child Context) (any, error) {
 		childEC, ok := child.(*execContext)
 		if !ok {
@@ -140,7 +155,7 @@ func dag(
 			name,
 			childEC.ids.prefix,
 			dagStartStep,
-			func() error { return &DagRegistrationClosedError{Name: name} },
+			lateError,
 		)
 		if register == nil {
 			return nil, fmt.Errorf("durable: Dag %q: register must not be nil", name)

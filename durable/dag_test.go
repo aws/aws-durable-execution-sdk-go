@@ -438,6 +438,47 @@ func TestDagGet(t *testing.T) {
 	if !strings.Contains(err.Error(), `"fetch"`) || !strings.Contains(err.Error(), "TRIGGER_RULE") {
 		t.Fatalf("skipped Get error = %q, want task name and skip reason", err)
 	}
+
+	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: nil})
+	if got, err := Get(deps, handle); err != nil || got != 0 {
+		t.Fatalf("nil-value Get() = %d, %v; want 0, nil", got, err)
+	}
+
+	dagcore.SetDep(&deps, handle, dagcore.DepOutcome{Status: dagcore.DepStatusFailed})
+	if _, err := Get(deps, handle); err == nil || !strings.Contains(err.Error(), `task "fetch" failed`) {
+		t.Fatalf("failed Get without error = %v, want the task failure", err)
+	}
+
+	absent := dagcore.NewHandle[int](dagcore.RegisterTask(builder, dagcore.TaskSpec{Name: "absent"}))
+	if _, err := Get(deps, absent); err == nil || !strings.Contains(err.Error(), `task "absent" has no result`) {
+		t.Fatalf("absent Get error = %v, want no result", err)
+	}
+}
+
+func TestDagNilRegister(t *testing.T) {
+	var gotErr error
+	handler := func(ctx Context, _ any) (string, error) {
+		_, gotErr = dag(ctx, "d", nil)
+		return "", gotErr
+	}
+	resp := invokeBatch(t, &fakeLambda{}, batchPayload(`null`), handler)
+	assertFailed(t, resp)
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "register must not be nil") {
+		t.Fatalf("error = %v, want the nil register error", gotErr)
+	}
+}
+
+func TestDagRegisterPanicIsReraised(t *testing.T) {
+	sentinel := errors.New("register sentinel")
+	defer func() {
+		if r := recover(); r != sentinel {
+			t.Fatalf("recovered = %#v, want the sentinel panic", r)
+		}
+	}()
+	_ = callDagRegister(dagcore.NewBuilder(nil, "d", "1", nil, nil), func(*DagBuilder) error {
+		panic(sentinel)
+	})
+	t.Fatal("callDagRegister returned, want the panic re-raised")
 }
 
 func TestDagDoesNotExportTaskOrStart(t *testing.T) {

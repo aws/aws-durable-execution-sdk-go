@@ -692,6 +692,20 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 		}
 	}
 
+	// An execution-fatal error recorded during the invocation decides the
+	// outcome, whatever the handler returned or whether it suspended. A
+	// halt cause still wins, because the service no longer follows this
+	// invocation.
+	runHandlerOrFatal := func(hctx context.Context) (any, error) {
+		result, err := runHandler(hctx)
+		if cp.haltCause() == nil {
+			if fatal := state.fatalError(); fatal != nil {
+				return nil, fatal
+			}
+		}
+		return result, err
+	}
+
 	wrapResult, wrapErr := wrapChain(pd, ctx,
 		func(p *Plugin) wrapHook {
 			if p.WrapInvocation == nil {
@@ -701,8 +715,11 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 				return p.WrapInvocation(hctx, invInfo, fn)
 			}
 		},
-		runHandler,
+		runHandlerOrFatal,
 	)
+	// fatalOutcome is true when the wrapped outcome is the recorded
+	// execution-fatal error. It overrides a suspension signal.
+	fatalOutcome := wrapErr != nil && cp.haltCause() == nil && wrapErr == state.fatalError()
 
 	// The checkpointer is terminated by now, so it sends no further branch
 	// request. A call sent before that can still be in flight: an
@@ -755,7 +772,7 @@ func (h *durableHandler[I, O]) Invoke(ctx context.Context, payload []byte) ([]by
 	var resp []byte
 	var respErr error
 	switch {
-	case errors.Is(wrapErr, errSuspendExecution) || ec.suspend.fired():
+	case !fatalOutcome && (errors.Is(wrapErr, errSuspendExecution) || ec.suspend.fired()):
 		// OnInvocationEnd with PENDING.
 		// The invocation is pending on an operation unless it ends
 		// because a response withdrew the checkpoint token.

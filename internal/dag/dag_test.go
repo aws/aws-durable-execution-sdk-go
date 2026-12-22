@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-durable-execution-sdk-go/durable"
 	"github.com/aws/aws-durable-execution-sdk-go/durable/durabletest"
@@ -123,10 +124,96 @@ func TestLateHandleMethodFailsDagWithDagRegistrationClosed(t *testing.T) {
 	}
 }
 
-// A stored builder used after Dag returned still panics with the typed
-// error. The DAG has already reached its terminal state, so there is no DAG
-// left to fail.
-func TestStoredBuilderLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
+// lateCallCases are task calls through a reference stored during
+// registration, made after the DAG operation returned.
+var lateCallCases = map[string]func(builder *durable.DagBuilder, handle durable.TaskHandle[int]){
+	"Step": func(builder *durable.DagBuilder, _ durable.TaskHandle[int]) {
+		Step(builder, "late_task", nil,
+			func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+	},
+	"After":       func(_ *durable.DagBuilder, handle durable.TaskHandle[int]) { handle.After() },
+	"TriggerRule": func(_ *durable.DagBuilder, handle durable.TaskHandle[int]) { handle.TriggerRule(durable.AllSuccess) },
+}
+
+// lateCallHandler registers a DAG, optionally waits first, then makes the
+// late call and recovers its panic. It records the recovered value.
+func lateCallHandler(late func(*durable.DagBuilder, durable.TaskHandle[int]), waitFirst bool, recovered *any) durable.Handler[struct{}, string] {
+	return func(ctx durable.Context, _ struct{}) (string, error) {
+		if waitFirst {
+			if err := durable.Wait(ctx, "pause", time.Second); err != nil {
+				return "", err
+			}
+		}
+		var builder *durable.DagBuilder
+		var handle durable.TaskHandle[int]
+		_, _ = Dag(ctx, "late", func(d *durable.DagBuilder) error {
+			builder = d
+			handle = Step(d, "task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			return nil
+		})
+		func() {
+			defer func() { *recovered = recover() }()
+			late(builder, handle)
+		}()
+		return "recovered", nil
+	}
+}
+
+func assertLateCallFailed(t *testing.T, result *durabletest.TestResult, recovered any) {
+	t.Helper()
+	err, ok := recovered.(error)
+	if !ok {
+		t.Fatalf("recovered panic = %#v, want an error", recovered)
+	}
+	var closed *durable.DagRegistrationClosedError
+	if !errors.As(err, &closed) {
+		t.Fatalf("panic = %T (%v), want *DagRegistrationClosedError", err, err)
+	}
+	if result.Status != durabletest.Failed {
+		t.Fatalf("status = %s, error = %+v; want FAILED", result.Status, result.Error)
+	}
+	if result.Error == nil || result.Error.Type != "DagRegistrationClosedError" {
+		t.Fatalf("execution error = %+v, want DagRegistrationClosedError", result.Error)
+	}
+}
+
+// A task call through a stored reference after the DAG ended fails the
+// execution, even when the caller recovers the panic.
+func TestStoredReferenceLateCallFailsExecution(t *testing.T) {
+	for name, late := range lateCallCases {
+		t.Run(name, func(t *testing.T) {
+			var recovered any
+			result, err := durabletest.NewLocalRunner(lateCallHandler(late, false, &recovered)).Run(struct{}{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertLateCallFailed(t, result, recovered)
+		})
+	}
+}
+
+// The same late call fails the execution in an invocation that replays an
+// earlier wait.
+func TestStoredReferenceLateCallFailsExecutionAfterReplay(t *testing.T) {
+	for name, late := range lateCallCases {
+		t.Run(name, func(t *testing.T) {
+			var recovered any
+			result, err := durabletest.NewLocalRunner(lateCallHandler(late, true, &recovered)).RunUntilComplete(struct{}{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Invocations) < 2 {
+				t.Fatalf("invocations = %d, want the late call in a replaying invocation", len(result.Invocations))
+			}
+			assertLateCallFailed(t, result, recovered)
+		})
+	}
+}
+
+// A late call followed by a wait still fails the execution: the recorded
+// error wins over the suspension.
+func TestStoredReferenceLateCallFailsExecutionBeforeWait(t *testing.T) {
 	var recovered any
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		var builder *durable.DagBuilder
@@ -134,58 +221,56 @@ func TestStoredBuilderLateStepPanicsWithDagRegistrationClosed(t *testing.T) {
 			builder = d
 			return nil
 		})
-		defer func() {
-			recovered = recover()
+		func() {
+			defer func() { recovered = recover() }()
+			Step(builder, "late_task", nil,
+				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
 		}()
-		Step(builder, "late-task", nil,
-			func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
-		return "no panic", nil
+		if err := durable.Wait(ctx, "pause", time.Second); err != nil {
+			return "", err
+		}
+		return "done", nil
 	}
-	runResult, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
+	result, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runResult.Status != durabletest.Succeeded {
-		t.Fatalf("status = %s, error = %+v; want SUCCEEDED", runResult.Status, runResult.Error)
-	}
-	err, ok := recovered.(error)
-	if !ok {
-		t.Fatalf("recovered panic = %#v, want an error", recovered)
-	}
-	var closed *durable.DagRegistrationClosedError
-	if !errors.As(err, &closed) {
-		t.Fatalf("panic = %T (%v), want *DagRegistrationClosedError", err, err)
-	}
-	var opErr *durable.OperationError
-	if !errors.As(err, &opErr) {
-		t.Fatalf("panic = %T (%v), want *OperationError through errors.As", err, err)
-	}
+	assertLateCallFailed(t, result, recovered)
 }
 
-func TestStoredBuilderLateHandleMethodPanicsWithDagRegistrationClosed(t *testing.T) {
-	var recovered any
-	handler := func(ctx durable.Context, _ struct{}) (string, error) {
-		var handle durable.TaskHandle[int]
-		_, _ = Dag(ctx, "late-handle", func(d *durable.DagBuilder) error {
-			handle = Step(d, "task", nil,
-				func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+// A DAG inside a map item or a parallel branch derives its task IDs from
+// the un-hashed logical ID chain of its child context.
+func TestNestedDagTaskIDsUseLogicalChain(t *testing.T) {
+	ids := map[string]string{}
+	record := func(where string) func(*durable.DagBuilder) error {
+		return func(d *durable.DagBuilder) error {
+			Step(d, "x", nil, func(durable.Deps, durable.StepContext) (int, error) { return 0, nil })
+			ids[where] = dagcore.TaskID(d, "x")
 			return nil
-		})
-		defer func() { recovered = recover() }()
-		handle.After()
-		return "", nil
+		}
 	}
-	_, err := durabletest.NewLocalRunner(handler).Run(struct{}{})
-	if err != nil {
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, _ = durable.Map(ctx, "m", []int{1}, func(itemCtx durable.Context, _ int, _ int) (int, error) {
+			_, _ = Dag(itemCtx, "d", record("map"))
+			return 0, nil
+		})
+		_, _ = durable.Parallel(ctx, "p", []durable.Branch[int]{{Name: "b", Func: func(branchCtx durable.Context) (int, error) {
+			_, _ = Dag(branchCtx, "d", record("parallel"))
+			return 0, nil
+		}}})
+		return "done", nil
+	}
+	if _, err := durabletest.NewLocalRunner(handler).Run(struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	err, ok := recovered.(error)
-	if !ok {
-		t.Fatalf("recovered panic = %#v, want an error", recovered)
-	}
-	var closed *durable.DagRegistrationClosedError
-	if !errors.As(err, &closed) {
-		t.Fatalf("panic = %T (%v), want *DagRegistrationClosedError", err, err)
+	// Map is operation 1 and its item is operation 2; Parallel is
+	// operation 3 and its branch is operation 4. Each DAG is the first
+	// operation of its item or branch.
+	want := map[string]string{"map": "2-1-DAG_NODE_T_x", "parallel": "4-1-DAG_NODE_T_x"}
+	for where, id := range want {
+		if ids[where] != id {
+			t.Errorf("%s task ID = %q, want %q", where, ids[where], id)
+		}
 	}
 }
 

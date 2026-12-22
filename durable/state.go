@@ -228,6 +228,31 @@ type executionState struct {
 	// operations the handler did not reach. Both read and write this set,
 	// so each operation dispatches at most one end per invocation.
 	endDispatched map[string]struct{}
+
+	// fatalMu guards fatal.
+	fatalMu sync.Mutex
+
+	// fatal is the first error recorded with recordFatal. The invocation
+	// fails the execution with it after the handler returns, even when the
+	// handler recovered the panic that reported it or returned normally.
+	fatal error
+}
+
+// recordFatal records err as the error the execution fails with. The first
+// recorded error wins.
+func (s *executionState) recordFatal(err error) {
+	s.fatalMu.Lock()
+	defer s.fatalMu.Unlock()
+	if s.fatal == nil {
+		s.fatal = err
+	}
+}
+
+// fatalError returns the error recorded with recordFatal, or nil.
+func (s *executionState) fatalError() error {
+	s.fatalMu.Lock()
+	defer s.fatalMu.Unlock()
+	return s.fatal
 }
 
 func newExecutionState(ops []*operation) *executionState {
