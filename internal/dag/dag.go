@@ -91,7 +91,7 @@ func Step[T any](
 					return nil, fmt.Errorf("durable: DAG step %q received an invalid step context", name)
 				}
 				return fn(resolved, stepContext)
-			}, native)
+			}, native, func() any { return new(T) })
 		},
 	})
 	return dagcore.NewHandle[T](state)

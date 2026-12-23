@@ -369,7 +369,7 @@ func (r errorRecord) standIn(sentinel error) *replayedError {
 func (r errorRecord) cause(name string, sentinel error) error {
 	if _, ok := sdkErrorsByWireType[r.errType]; ok {
 		op := OperationError{ErrorType: r.errType, Message: r.message, ErrorData: r.data, StackTrace: r.stackTrace}
-		if r.errType == "PromiseCombinatorError" || isDagWireType(r.errType) {
+		if r.errType == "PromiseCombinatorError" {
 			op.Name = name
 		}
 		return reconstructSDKError(r.errType, op, sentinel)
@@ -803,6 +803,11 @@ func newCallbackSubmitterError(name, callbackID string, rec errorRecord) *Callba
 // rebuilds as SDK error types. It is derived from [sdkWireErrorType] at
 // package initialization so the two never disagree on a name, and it adds
 // the older callback timeout names.
+//
+// The DAG error names are not listed. A handler's own error type can have
+// the same name as a DAG error type. A global entry would rebuild that
+// handler error as the DAG type. So only the DAG operation rebuilds a DAG
+// error, and only from its own child-context record; see [dagErrorFromRecord].
 var sdkErrorsByWireType = func() map[string]struct{} {
 	m := map[string]struct{}{}
 	for _, err := range []error{
@@ -810,8 +815,6 @@ var sdkErrorsByWireType = func() map[string]struct{} {
 		&CallbackError{}, &CallbackExternalError{}, &CallbackTimeoutError{}, &CallbackSubmitterError{},
 		&ChildContextError{}, &WaitForConditionError{}, &RetryError{}, &CombinatorError{}, &SerdesError{},
 		&OperationError{}, &BatchError{}, &BatchCompletionError{}, &NonDeterministicExecutionError{},
-		&DagInvalidTaskNameError{}, &DagDuplicateTaskError{}, &DagForeignDependencyError{},
-		&DagCycleError{}, &DagRegistrationClosedError{},
 	} {
 		name, _ := sdkWireErrorType(err)
 		m[name] = struct{}{}
@@ -895,16 +898,6 @@ func reconstructSDKError(wireType string, op OperationError, sentinel error) err
 		return &SerdesError{Operation: op.Name, Err: leaf}
 	case "NonDeterministicExecutionError":
 		return &NonDeterministicExecutionError{Name: op.Name, recordedMessage: rec.message}
-	case dagInvalidTaskNameWire:
-		return &DagInvalidTaskNameError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
-	case dagDuplicateTaskWire:
-		return &DagDuplicateTaskError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
-	case dagForeignDependencyWire:
-		return &DagForeignDependencyError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
-	case dagCycleWire:
-		return &DagCycleError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
-	case dagRegistrationClosedWire:
-		return &DagRegistrationClosedError{Name: op.Name, recordedMessage: rec.message, errorData: rec.data, stackTrace: rec.stackTrace}
 	}
 	return leaf
 }

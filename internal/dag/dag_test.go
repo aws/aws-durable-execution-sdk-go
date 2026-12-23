@@ -1,11 +1,12 @@
 package dag
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -394,8 +395,8 @@ func TestStoredStepStartRunsUnderTheTaskID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if startErr != nil || fmt.Sprint(got) != "21" {
-		t.Fatalf("stored start = %v, %v; want 21, nil", got, startErr)
+	if startErr != nil || got != any(21) {
+		t.Fatalf("stored start = %T %v, %v; want int 21, nil", got, got, startErr)
 	}
 	if missingErr == nil {
 		t.Fatal("RunTaskStart(missing) error = nil, want an unknown-task error")
@@ -414,6 +415,76 @@ func TestStoredStepStartRunsUnderTheTaskID(t *testing.T) {
 		}
 	}
 	t.Fatal("stored start recorded no fetch step")
+}
+
+// TestStoredStepStartDecodesTaskType checks that a stored step start
+// returns the task's own result type on the first run and on replay. The
+// check reads the value through durable.Get[int], the accessor a dependent
+// task uses. It runs with the default serdes and with SerdesOf[int].
+func TestStoredStepStartDecodesTaskType(t *testing.T) {
+	intSerdes := durable.SerdesOf[int](
+		func(_ context.Context, _ durable.SerdesContext, v int) ([]byte, error) {
+			return []byte(strconv.Itoa(v)), nil
+		},
+		func(_ context.Context, _ durable.SerdesContext, data []byte) (int, error) {
+			return strconv.Atoi(string(data))
+		},
+	)
+	cases := map[string][]durable.Option{
+		"default serdes": nil,
+		"SerdesOf[int]":  {durable.WithStepSerdes(intSerdes)},
+	}
+	for name, opts := range cases {
+		t.Run(name, func(t *testing.T) {
+			var values []int
+			var errs []error
+			// The DAG operation fails on the first run, so replay does not
+			// run register again. The builder and handle from the first
+			// run are kept, and replay runs the stored start through them.
+			var builder *durable.DagBuilder
+			var fetch durable.TaskHandle[int]
+			runs := 0
+			handler := func(ctx durable.Context, _ struct{}) (string, error) {
+				_, _ = Dag(ctx, "d", func(d *durable.DagBuilder) error {
+					builder = d
+					fetch = Step(d, "fetch", nil, func(durable.Deps, durable.StepContext) (int, error) {
+						runs++
+						return 21, nil
+					}, opts...)
+					return nil
+				})
+				got, err := dagcore.RunTaskStart(builder, "fetch", ctx, dagcore.NewDeps())
+				if err != nil {
+					values = append(values, 0)
+					errs = append(errs, err)
+					return "", err
+				}
+				deps := dagcore.NewDeps()
+				dagcore.SetDep(&deps, fetch, dagcore.DepOutcome{Status: dagcore.DepStatusSucceeded, Value: got})
+				value, err := durable.Get(deps, fetch)
+				values = append(values, value)
+				errs = append(errs, err)
+				if err := durable.Wait(ctx, "w", time.Second); err != nil {
+					return "", err
+				}
+				return "done", nil
+			}
+			if _, err := durabletest.NewLocalRunner(handler).RunUntilComplete(struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			if len(errs) < 2 {
+				t.Fatalf("stored start ran in %d invocations, want a first run and a replay", len(errs))
+			}
+			if runs != 1 {
+				t.Fatalf("step body ran %d times, want 1 so replay reads the stored result", runs)
+			}
+			for i, err := range errs {
+				if err != nil || values[i] != 21 {
+					t.Fatalf("invocation %d: Get[int] = %v, %v; want 21, nil", i, values[i], err)
+				}
+			}
+		})
+	}
 }
 
 func TestDagSkipsNilOption(t *testing.T) {

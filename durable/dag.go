@@ -1,8 +1,10 @@
 package durable
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/aws/aws-durable-execution-sdk-go/internal/dagcore"
 )
@@ -118,9 +120,7 @@ func dag(
 		if register == nil {
 			return nil, fmt.Errorf("durable: Dag %q: register must not be nil", name)
 		}
-		registerErr := callDagRegister(builder, register)
-		dagcore.CloseAndValidate(builder)
-		if registerErr != nil {
+		if registerErr := callDagRegister(builder, register); registerErr != nil {
 			return nil, registerErr
 		}
 		for _, taskName := range dagcore.TaskNames(builder) {
@@ -148,13 +148,15 @@ func dag(
 		return nil, nil
 	}
 	// RunInChildContext builds a ChildContextError from the same failure
-	// record on the first run and on replay. A recorded DAG error stays
-	// matchable as its concrete type; any other failure keeps the child
-	// context error. A checkpoint failure or a suspension reaches here
-	// unchanged.
+	// record on the first run and on replay. A record that names a DAG
+	// error type is rebuilt as that concrete type here; any other failure
+	// keeps the child context error. A checkpoint failure or a suspension
+	// reaches here unchanged.
 	var childErr *ChildContextError
-	if errors.As(err, &childErr) && childErr.Err != nil && isDagError(childErr.Err) {
-		return nil, childErr.Err
+	if errors.As(err, &childErr) {
+		if dagErr := dagErrorFromRecord(childErr); dagErr != nil {
+			return nil, dagErr
+		}
 	}
 	return nil, err
 }
@@ -184,7 +186,13 @@ func runDAG(ctx any, name string, register func(*DagBuilder) error, opts []any) 
 // container with no terminal checkpoint. Other panics keep their existing
 // behavior. A caller that recovers a registration error inside register
 // decides what happens next; the SDK does not check that state.
+//
+// Registration closes on every exit from register, including a panic that
+// is not a DAG error. Deferred calls run in reverse order, so the close
+// runs after the recover call and also while that call re-panics. So a
+// builder kept from a register that panicked rejects later task calls.
 func callDagRegister(builder *DagBuilder, register func(*DagBuilder) error) (err error) {
+	defer dagcore.CloseAndValidate(builder)
 	defer func() {
 		if r := recover(); r != nil {
 			registrationErr, ok := r.(error)
@@ -198,7 +206,12 @@ func callDagRegister(builder *DagBuilder, register func(*DagBuilder) error) (err
 }
 
 // dagStartStep adapts the internal step starter to the explicit-ID path.
-func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any) (any, error) {
+// The step runs with result type any, because internal/dag cannot pass its
+// type parameter to the unexported generic step. newResult returns a
+// pointer to a zero value of the task's result type. The step decodes its
+// result into that pointer, so the stored value has the task's own type on
+// the first run and on replay.
+func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any, newResult func() any) (any, error) {
 	context, ok := ctx.(Context)
 	if !ok {
 		return nil, fmt.Errorf("durable: DAG step %q: Context was not created by the SDK", name)
@@ -210,9 +223,41 @@ func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error
 			return nil, fmt.Errorf("durable: DAG step %q has invalid native options", name)
 		}
 	}
+	if newResult != nil {
+		opts = append(append([]StepOption(nil), opts...), withStepResultType(newResult))
+	}
 	return stepWithExplicitID[any](context, taskID, name, func(stepContext StepContext) (any, error) {
 		return fn(stepContext)
 	}, opts...)
+}
+
+// withStepResultType wraps the step's resolved serdes so a decode into an
+// *any target decodes into newResult() instead. It must be the last
+// option, so it wraps the serdes that the other options selected.
+func withStepResultType(newResult func() any) StepOption {
+	return stepOptionFunc(func(o *stepOptions) {
+		o.serdes = typedResultSerdes{Serdes: o.serdes, newResult: newResult}
+	})
+}
+
+// typedResultSerdes decodes an *any target through a pointer to the task's
+// result type. Every other call goes to the wrapped serdes unchanged.
+type typedResultSerdes struct {
+	Serdes
+	newResult func() any
+}
+
+func (s typedResultSerdes) Unmarshal(ctx context.Context, meta SerdesContext, data []byte, v any) error {
+	target, ok := v.(*any)
+	if !ok {
+		return s.Serdes.Unmarshal(ctx, meta, data, v)
+	}
+	typed := s.newResult()
+	if err := s.Serdes.Unmarshal(ctx, meta, data, typed); err != nil {
+		return err
+	}
+	*target = reflect.ValueOf(typed).Elem().Interface()
+	return nil
 }
 
 // Get returns the result of a successful data dependency. A failed

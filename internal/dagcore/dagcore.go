@@ -113,8 +113,9 @@ type StartFunc func(ctx any, taskID string, deps Deps, native any) (any, error)
 
 // StartStepFunc runs the native step operation under an explicit ID. The
 // durable package supplies the implementation, so this package needs no
-// dependency on the SDK.
-type StartStepFunc func(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any) (any, error)
+// dependency on the SDK. newResult returns a pointer to a zero value of the
+// task's result type; the step decodes its result into it.
+type StartStepFunc func(ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any, newResult func() any) (any, error)
 
 // Registration is one DAG's set of tasks.
 type Registration struct {
@@ -471,9 +472,9 @@ func RunTaskStart(b *Builder, name string, ctx any, deps Deps) (any, error) {
 
 // StartStep runs the task's native step operation through the explicit-ID
 // starter supplied by the durable package.
-func StartStep(b *Builder, ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any) (any, error) {
+func StartStep(b *Builder, ctx any, taskID, name string, fn func(stepCtx any) (any, error), native any, newResult func() any) (any, error) {
 	if b == nil || b.startStep == nil {
 		return nil, errRegistrationClosed
 	}
-	return b.startStep(ctx, taskID, name, fn, native)
+	return b.startStep(ctx, taskID, name, fn, native, newResult)
 }

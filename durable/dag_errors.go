@@ -188,16 +188,26 @@ func isDagError(err error) bool {
 	return false
 }
 
-func isDagWireType(wireType string) bool {
-	switch wireType {
-	case dagInvalidTaskNameWire,
-		dagDuplicateTaskWire,
-		dagForeignDependencyWire,
-		dagCycleWire,
-		dagRegistrationClosedWire:
-		return true
+// dagErrorFromRecord rebuilds the concrete DAG error from the failure
+// record of the DAG's own child context. It returns nil when the record
+// does not name a DAG error type. The DAG operation is the only caller, so
+// a native operation that fails with a handler type of the same name keeps
+// its own error.
+func dagErrorFromRecord(childErr *ChildContextError) error {
+	name, message, data, trace := childErr.Name, childErr.Message, childErr.ErrorData, childErr.StackTrace
+	switch childErr.ErrorType {
+	case dagInvalidTaskNameWire:
+		return &DagInvalidTaskNameError{Name: name, recordedMessage: message, errorData: data, stackTrace: trace}
+	case dagDuplicateTaskWire:
+		return &DagDuplicateTaskError{Name: name, recordedMessage: message, errorData: data, stackTrace: trace}
+	case dagForeignDependencyWire:
+		return &DagForeignDependencyError{Name: name, recordedMessage: message, errorData: data, stackTrace: trace}
+	case dagCycleWire:
+		return &DagCycleError{Name: name, recordedMessage: message, errorData: data, stackTrace: trace}
+	case dagRegistrationClosedWire:
+		return &DagRegistrationClosedError{Name: name, recordedMessage: message, errorData: data, stackTrace: trace}
 	}
-	return false
+	return nil
 }
 
 func dagErrorFromInfo(info *dagcore.ErrorInfo) error {

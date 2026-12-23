@@ -403,6 +403,9 @@ func awsString(s *string) string {
 	return *s
 }
 
+// TestDagErrorsReconstructFromErrorObject checks that ErrorFromObject does
+// not rebuild a DAG error type. A handler's own error type can share the
+// name, so only the DAG operation rebuilds a DAG error from its own record.
 func TestDagErrorsReconstructFromErrorObject(t *testing.T) {
 	errs := []error{
 		&DagInvalidTaskNameError{Name: "d", recordedMessage: `durable: dag "d": invalid task name "bad-name"`},
@@ -415,13 +418,16 @@ func TestDagErrorsReconstructFromErrorObject(t *testing.T) {
 		t.Run(reflect.TypeOf(live).Elem().Name(), func(t *testing.T) {
 			obj := errorObjectFromRecord(recordOf(live))
 			rebuilt := ErrorFromObject(obj)
-			if reflect.TypeOf(rebuilt) != reflect.TypeOf(live) {
-				t.Fatalf("rebuilt type = %T, want %T", rebuilt, live)
+			opErr, ok := rebuilt.(*OperationError)
+			if !ok {
+				t.Fatalf("rebuilt type = %T, want *OperationError", rebuilt)
 			}
-			if rebuilt.Error() != live.Error() {
-				t.Errorf("rebuilt message = %q, want %q", rebuilt.Error(), live.Error())
+			if opErr.ErrorType != awsString(obj.ErrorType) || opErr.Message != live.Error() {
+				t.Errorf("rebuilt = %q %q, want %q %q", opErr.ErrorType, opErr.Message, awsString(obj.ErrorType), live.Error())
 			}
-			assertDagOperationError(t, rebuilt, awsString(obj.ErrorType))
+			if isDagError(errors.Unwrap(rebuilt)) {
+				t.Errorf("rebuilt cause is %T, want a stand-in", errors.Unwrap(rebuilt))
+			}
 		})
 	}
 }
@@ -567,15 +573,27 @@ func TestDagNilRegister(t *testing.T) {
 
 func TestDagRegisterPanicIsReraised(t *testing.T) {
 	sentinel := errors.New("register sentinel")
-	defer func() {
-		if r := recover(); r != sentinel {
-			t.Fatalf("recovered = %#v, want the sentinel panic", r)
-		}
+	builder := dagcore.NewBuilder(nil, "d", "1", nil, func() error {
+		return &DagRegistrationClosedError{Name: "d"}
+	}, nil)
+	recovered := func() (r any) {
+		defer func() { r = recover() }()
+		_ = callDagRegister(builder, func(*DagBuilder) error {
+			panic(sentinel)
+		})
+		return nil
 	}()
-	_ = callDagRegister(dagcore.NewBuilder(nil, "d", "1", nil, nil, nil), func(*DagBuilder) error {
-		panic(sentinel)
-	})
-	t.Fatal("callDagRegister returned, want the panic re-raised")
+	if recovered != sentinel {
+		t.Fatalf("recovered = %#v, want the sentinel panic", recovered)
+	}
+	// The panic did not come from a DAG task method, so callDagRegister
+	// re-raised it. Registration must still be closed, so a kept builder
+	// rejects a later task call.
+	late := catchDagPanic(t, func() { registerDagTestTask(builder, "late", nil) })
+	var closedErr *DagRegistrationClosedError
+	if !errors.As(late, &closedErr) {
+		t.Fatalf("late task call = %T (%v), want *DagRegistrationClosedError", late, late)
+	}
 }
 
 func TestDagDoesNotExportTaskOrStart(t *testing.T) {
