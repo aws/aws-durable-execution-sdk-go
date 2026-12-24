@@ -242,7 +242,7 @@ func (b *Builder) registrationPanic(kind ErrorKind, taskName, detail string) {
 // recordCycle records the cycle found at close. Call-time registration
 // errors panic instead, so the close check keeps no first-error state.
 func (b *Builder) recordCycle(taskName string) {
-	if b == nil || b.registration == nil || b.registration.err != nil {
+	if b == nil || b.registration == nil {
 		return
 	}
 	b.registration.err = &ErrorInfo{
@@ -342,9 +342,6 @@ func CloseAndValidate(b *Builder) {
 		return
 	}
 	b.registration.closed = true
-	if b.registration.err != nil {
-		return
-	}
 	const (
 		visiting = 1
 		visited  = 2
