@@ -120,6 +120,16 @@ func sdkWireErrorType(err error) (string, bool) {
 		return "NonDeterministicExecutionError", true
 	case *CheckpointError:
 		return "CheckpointError", true
+	case *DagInvalidTaskNameError:
+		return dagInvalidTaskNameWire, true
+	case *DagDuplicateTaskError:
+		return dagDuplicateTaskWire, true
+	case *DagForeignDependencyError:
+		return dagForeignDependencyWire, true
+	case *DagCycleError:
+		return dagCycleWire, true
+	case *DagRegistrationClosedError:
+		return dagRegistrationClosedWire, true
 	}
 	return "", false
 }
@@ -793,6 +803,11 @@ func newCallbackSubmitterError(name, callbackID string, rec errorRecord) *Callba
 // rebuilds as SDK error types. It is derived from [sdkWireErrorType] at
 // package initialization so the two never disagree on a name, and it adds
 // the older callback timeout names.
+//
+// The DAG error names are not listed. A handler's own error type can have
+// the same name as a DAG error type. A global entry would rebuild that
+// handler error as the DAG type. So only the DAG operation rebuilds a DAG
+// error, and only from its own child-context record; see [dagErrorFromRecord].
 var sdkErrorsByWireType = func() map[string]struct{} {
 	m := map[string]struct{}{}
 	for _, err := range []error{

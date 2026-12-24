@@ -170,6 +170,7 @@ func TestChildSubTypeValidation(t *testing.T) {
 		{"all accepted characters", "Az09-_", "", "Az09-_"},
 		{"maximum length", strings.Repeat("s", 32), "", strings.Repeat("s", 32)},
 		{"default constant", OperationSubTypeRunInChildContext, "", OperationSubTypeRunInChildContext},
+		{"dag subtype", OperationSubTypeDag, "", OperationSubTypeDag},
 		{"too long", strings.Repeat("s", 33), "is 33 characters, the limit is 32", ""},
 		{"space", "Order Saga", `has character ' ' at index 5`, ""},
 		{"dot", "order.saga", `has character '.' at index 5`, ""},
