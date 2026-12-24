@@ -193,6 +193,12 @@ func isDagError(err error) bool {
 // does not name a DAG error type. The DAG operation is the only caller, so
 // a native operation that fails with a handler type of the same name keeps
 // its own error.
+//
+// The record holds only the error type, message, data, and stack trace. The
+// SDK writes no marker that tells its own DAG error from a handler error
+// with the same type name, and replay sees only the record. So DAG error
+// type names are reserved: a register error whose type is named like a DAG
+// error is rebuilt as that DAG error, on the first run and on replay.
 func dagErrorFromRecord(childErr *ChildContextError) error {
 	name, message, data, trace := childErr.Name, childErr.Message, childErr.ErrorData, childErr.StackTrace
 	switch childErr.ErrorType {

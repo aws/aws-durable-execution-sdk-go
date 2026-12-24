@@ -13,8 +13,9 @@ import (
 // entry point creates it, and the typed task methods in the internal dag
 // package add tasks to it.
 //
-// Do not keep the DAG context after register returns. A task method called
-// after that throws DagRegistrationClosedError.
+// Do not keep the DAG context or a task handle for registration after
+// register returns. A task method or After called after that panics with
+// *DagRegistrationClosedError.
 //
 // Do not catch errors from DAG task methods inside register. A caught
 // registration error leaves the DAG in a state the SDK does not check.
@@ -26,7 +27,8 @@ type DagBuilder = dagcore.Builder
 // TaskHandle identifies one registered task and carries its result type.
 //
 // After adds ordering-only dependencies. It returns the handle, so calls
-// can chain.
+// can chain. A call after registration closes panics with
+// *DagRegistrationClosedError.
 //
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
 // a future release.
@@ -72,8 +74,20 @@ var errDagNotImplemented = errors.New("durable: DAG scheduling is not implemente
 // Inside register and inside a task, use only d and the context the task
 // receives. An operation on an outer context returns ErrWrongContext.
 //
-// Do not keep the DAG context after register returns. A task method called
-// after that throws DagRegistrationClosedError.
+// Do not keep the DAG context or a task handle for registration after
+// register returns. A task method or After called after that panics with
+// *DagRegistrationClosedError.
+//
+// An error that register returns reaches the caller as a *ChildContextError,
+// as it does for a RunInChildContext callback. The DAG registration errors
+// keep their own types. DAG error type names are reserved, so a handler
+// error type must not use them. A register error whose type is named like a
+// DAG error, such as DagCycleError, reaches the caller as that DAG error.
+//
+// A task name allows only A-Z, a-z, 0-9, and _. A name built from an ID such
+// as a UUID or an ARN must be mapped to those characters. The mapping must
+// not map two different IDs to the same name. A duplicate name fails
+// registration with DagDuplicateTaskError.
 //
 // Do not catch errors from DAG task methods inside register. A caught
 // registration error leaves the DAG in a state the SDK does not check.
@@ -223,9 +237,7 @@ func dagStartStep(ctx any, taskID, name string, fn func(stepCtx any) (any, error
 			return nil, fmt.Errorf("durable: DAG step %q has invalid native options", name)
 		}
 	}
-	if newResult != nil {
-		opts = append(append([]StepOption(nil), opts...), withStepResultType(newResult))
-	}
+	opts = append(append([]StepOption(nil), opts...), withStepResultType(newResult))
 	return stepWithExplicitID[any](context, taskID, name, func(stepContext StepContext) (any, error) {
 		return fn(stepContext)
 	}, opts...)
@@ -241,17 +253,15 @@ func withStepResultType(newResult func() any) StepOption {
 }
 
 // typedResultSerdes decodes an *any target through a pointer to the task's
-// result type. Every other call goes to the wrapped serdes unchanged.
+// result type. The step runs with result type any, so every decode target
+// is *any. Every other call goes to the wrapped serdes unchanged.
 type typedResultSerdes struct {
 	Serdes
 	newResult func() any
 }
 
 func (s typedResultSerdes) Unmarshal(ctx context.Context, meta SerdesContext, data []byte, v any) error {
-	target, ok := v.(*any)
-	if !ok {
-		return s.Serdes.Unmarshal(ctx, meta, data, v)
-	}
+	target, _ := v.(*any)
 	typed := s.newResult()
 	if err := s.Serdes.Unmarshal(ctx, meta, data, typed); err != nil {
 		return err

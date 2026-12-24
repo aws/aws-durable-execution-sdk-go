@@ -26,7 +26,8 @@ type AnyHandle = durable.AnyHandle
 // a future release.
 type Deps = durable.Deps
 
-// TaskHandle identifies one registered task.
+// TaskHandle identifies one registered task. A call to After after
+// registration closes panics with a *durable.DagRegistrationClosedError.
 //
 // EXPERIMENTAL: this type is experimental and may be changed or removed in
 // a future release.
@@ -35,8 +36,21 @@ type TaskHandle[T any] = durable.TaskHandle[T]
 // Dag runs a DAG registration as a child context. It is the entry point
 // while the public durable.Dag export is withheld.
 //
-// Do not keep the DAG context after register returns. A task method called
-// after that throws a *durable.DagRegistrationClosedError.
+// Do not keep the DAG context or a task handle for registration after
+// register returns. A task method or After called after that panics with a
+// *durable.DagRegistrationClosedError.
+//
+// An error that register returns reaches the caller as a
+// *durable.ChildContextError, as it does for a durable.RunInChildContext
+// callback. The DAG registration errors keep their own types. DAG error type
+// names are reserved, so a handler error type must not use them. A register
+// error whose type is named like a DAG error, such as DagCycleError, reaches
+// the caller as that DAG error.
+//
+// A task name allows only A-Z, a-z, 0-9, and _. A name built from an ID such
+// as a UUID or an ARN must be mapped to those characters. The mapping must
+// not map two different IDs to the same name. A duplicate name fails
+// registration with a *durable.DagDuplicateTaskError.
 //
 // Do not catch errors from DAG task methods inside register. A caught
 // registration error leaves the DAG in a state the SDK does not check.

@@ -487,6 +487,37 @@ func TestStoredStepStartDecodesTaskType(t *testing.T) {
 	}
 }
 
+func TestStoredStepStartReturnsTypedDecodeError(t *testing.T) {
+	failingSerdes := durable.SerdesOf[int](
+		func(_ context.Context, _ durable.SerdesContext, v int) ([]byte, error) {
+			return []byte(strconv.Itoa(v)), nil
+		},
+		func(context.Context, durable.SerdesContext, []byte) (int, error) {
+			return 0, errors.New("decode boom")
+		},
+	)
+	var builder *durable.DagBuilder
+	var startErr error
+	handler := func(ctx durable.Context, _ struct{}) (string, error) {
+		_, _ = Dag(ctx, "d", func(d *durable.DagBuilder) error {
+			builder = d
+			Step(d, "fetch", nil, func(durable.Deps, durable.StepContext) (int, error) {
+				return 21, nil
+			}, durable.WithStepSerdes(failingSerdes))
+			return nil
+		})
+		_, startErr = dagcore.RunTaskStart(builder, "fetch", ctx, dagcore.NewDeps())
+		return "done", nil
+	}
+	if _, err := durabletest.NewLocalRunner(handler).Run(struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	var serdesErr *durable.SerdesError
+	if !errors.As(startErr, &serdesErr) {
+		t.Fatalf("RunTaskStart error = %v, want a *durable.SerdesError", startErr)
+	}
+}
+
 func TestDagSkipsNilOption(t *testing.T) {
 	handler := func(ctx durable.Context, _ struct{}) (string, error) {
 		_, err := Dag(ctx, "d", func(*durable.DagBuilder) error { return nil }, nil)
