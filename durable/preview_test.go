@@ -435,7 +435,7 @@ func TestFileSystemSerdesStoresPreviewInEnvelope(t *testing.T) {
 	})
 	input := samplePreviewOrder()
 
-	data, err := s.Marshal(context.Background(), SerdesContext{}, input)
+	data, err := s.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -453,7 +453,7 @@ func TestFileSystemSerdesStoresPreviewInEnvelope(t *testing.T) {
 
 	// The preview does not change what is read back.
 	var out previewOrder
-	if err := s.Unmarshal(context.Background(), SerdesContext{}, data, &out); err != nil {
+	if err := s.Unmarshal(context.Background(), testOpContext, data, &out); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	input.Skipped = ""
@@ -466,7 +466,7 @@ func TestFileSystemSerdesNilPreviewOmitsMember(t *testing.T) {
 	s := NewFileSystemSerdes(t.TempDir(), FileSystemSerdesConfig{
 		GeneratePreview: func(any) map[string]any { return nil },
 	})
-	data, err := s.Marshal(context.Background(), SerdesContext{}, map[string]string{"k": "v"})
+	data, err := s.Marshal(context.Background(), testOpContext, map[string]string{"k": "v"})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestFileSystemSerdesOverflowInlineHasNoPreview(t *testing.T) {
 			return BuildPreview(v, PreviewConfig{})
 		},
 	})
-	data, err := s.Marshal(context.Background(), SerdesContext{}, map[string]string{"k": "v"})
+	data, err := s.Marshal(context.Background(), testOpContext, map[string]string{"k": "v"})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestFileSystemSerdesOverflowInlineHasNoPreview(t *testing.T) {
 	}
 
 	large := map[string]string{"k": strings.Repeat("x", fileSystemSerdesOverflowThreshold)}
-	data, err = s.Marshal(context.Background(), SerdesContext{}, large)
+	data, err = s.Marshal(context.Background(), testOpContext, large)
 	if err != nil {
 		t.Fatalf("Marshal large: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestFileSystemSerdesReadsEnvelopeWrittenWithoutPreview(t *testing.T) {
 	})
 	input := samplePreviewOrder()
 
-	data, err := writer.Marshal(context.Background(), SerdesContext{}, input)
+	data, err := writer.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -527,7 +527,7 @@ func TestFileSystemSerdesReadsEnvelopeWrittenWithoutPreview(t *testing.T) {
 	}
 
 	var out previewOrder
-	if err := reader.Unmarshal(context.Background(), SerdesContext{}, data, &out); err != nil {
+	if err := reader.Unmarshal(context.Background(), testOpContext, data, &out); err != nil {
 		t.Fatalf("Unmarshal envelope written without preview: %v", err)
 	}
 	input.Skipped = ""
@@ -537,12 +537,12 @@ func TestFileSystemSerdesReadsEnvelopeWrittenWithoutPreview(t *testing.T) {
 
 	// And the reverse: an envelope with a preview reads back through a
 	// serdes that has no generator.
-	withPreview, err := reader.Marshal(context.Background(), SerdesContext{}, input)
+	withPreview, err := reader.Marshal(context.Background(), testOpContext, input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out2 previewOrder
-	if err := writer.Unmarshal(context.Background(), SerdesContext{}, withPreview, &out2); err != nil {
+	if err := writer.Unmarshal(context.Background(), testOpContext, withPreview, &out2); err != nil {
 		t.Fatalf("Unmarshal envelope with preview: %v", err)
 	}
 	if !reflect.DeepEqual(out2, input) {
