@@ -1057,6 +1057,12 @@ records a reference in the checkpoint. In the default
 durable mount such as Amazon EFS, not at the ephemeral `/tmp` of the
 function.
 
+The handler-wide serdes also encodes the payload that `Invoke` and
+`InvokeAsync` send and decodes the result they receive. The invoked
+function receives and returns plain JSON. So with `NewFileSystemSerdes`
+set handler-wide, pass `WithInvokePayloadSerdes(durable.JSONSerdes)` and
+`WithInvokeResultSerdes(durable.JSONSerdes)` to each call.
+
 A serdes failure is permanent by default. The operation fails with a
 `*durable.SerdesError`, which names the operation and the `Direction`,
 `"marshal"` or `"unmarshal"`. A step fails with a `*durable.StepError`

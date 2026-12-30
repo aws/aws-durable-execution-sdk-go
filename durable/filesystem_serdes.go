@@ -48,9 +48,9 @@ const (
 	// identifier can name a path outside its directory or produce a
 	// filename with a separator in it. An ARN that does not have the
 	// durable-execution shape is percent-encoded whole into a single
-	// directory segment. A very long operation ID can exceed the
-	// filesystem's per-name limit (commonly 255 bytes); use
-	// FileSystemPathEncodingHash when that is a risk.
+	// directory segment. Both layouts name the file after the operation
+	// ID, so a very long operation ID can exceed the filesystem's per-name
+	// limit (commonly 255 bytes) under either one.
 	FileSystemPathEncodingURI FileSystemPathEncoding = iota
 
 	// FileSystemPathEncodingHash is the hashed layout. The directory is the
@@ -220,8 +220,10 @@ func (s *fileSystemSerdes) Unmarshal(_ context.Context, meta SerdesContext, data
 		return json.Unmarshal([]byte(*env.Data), v)
 	}
 
-	// Empty envelope — treat as null.
-	return json.Unmarshal([]byte("null"), v)
+	// Marshal never writes an object with neither member, so this value
+	// came from outside the SDK, such as an Invoke or callback result.
+	// The JavaScript SDK fails on it too.
+	return errors.New("durable: filesystem serdes: envelope has neither a data nor a file member")
 }
 
 // writeFile writes valueJSON to a file under basePath and returns the

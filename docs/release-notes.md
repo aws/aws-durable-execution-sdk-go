@@ -1,5 +1,42 @@
 # Release Notes
 
+## v1.2.1
+
+### Fixed: `FileSystemSerdes` reads only the operation's own file
+
+`FileSystemSerdes.Unmarshal` read whatever file the checkpoint envelope
+named. A callback or `Invoke` result decoded with this serdes could name
+any file the function can read, and the SDK decoded that file as the
+result. `Unmarshal` now ignores the path in the envelope. It reads the
+operation's own file under the base path, which is the file `Marshal`
+writes.
+
+- `Unmarshal` builds the path from the current base path and
+  `PathEncoding`, so a file written under other settings is not found. An
+  execution started through a version or alias always runs that version's
+  code, so its settings stay the same. On `$LATEST`, keep both unchanged
+  while executions run.
+- A callback result decoded with this serdes must carry its value inline,
+  as `{"data": "<JSON>"}`. A result with a `file` member fails with a read
+  error.
+- With this serdes set handler-wide, pass
+  `WithInvokePayloadSerdes(durable.JSONSerdes)` and
+  `WithInvokeResultSerdes(durable.JSONSerdes)` to `Invoke` and
+  `InvokeAsync`. The invoked function receives and returns plain JSON.
+- `Marshal` and `Unmarshal` return an error when a value needs a file and
+  the `SerdesContext` has no execution ARN or operation ID. The SDK always
+  sets both, so this affects only direct calls. Before, the file was named
+  by a hash of the value.
+
+### Fixed: `FileSystemSerdes` fails on JSON that is not an envelope
+
+`FileSystemSerdes.Unmarshal` decoded a JSON object with neither a `data`
+nor a `file` member as the zero value, with no error. `Marshal` never
+writes such an object, so it comes from outside the SDK, for example as
+the result of an `Invoke` that uses this serdes. `Unmarshal` now returns
+an error for it, so the operation fails with a `*SerdesError`, as in the
+JavaScript SDK.
+
 ## v1.2.0
 
 ### Added: `WithDefaultRetryStrategy`
@@ -867,28 +904,6 @@ no release of it exists.
   `aws.durable-execution.insight`, because EventBridge reserves the
   `aws.` source prefix for AWS services.
 - The `insight-plugin` example is now `telemetry-exporter`.
-
-### Changed: `FileSystemSerdes.Unmarshal` reads the operation's own file
-
-This is a breaking change. `Unmarshal` no longer reads the path in the
-checkpoint envelope. It builds the operation's file path from the base path,
-the execution ARN, the operation ID and the configured `PathEncoding`, and
-reads that file. `Marshal` and `Unmarshal` return an error when a file is
-needed and the context has no execution ARN or operation ID. Before, a
-file named by a hash of the content was used.
-
-- A path in the envelope that names another execution's file, another
-  operation's file, or a file outside the base path is ignored.
-- A second `Marshal` for the same operation that writes a file overwrites
-  the first file. An earlier file envelope for that operation then reads
-  the newer value.
-- A value written under a different `PathEncoding` or base path is not
-  found. Keep both unchanged while an execution runs.
-- A callback sender that writes its own file must send `{"data": "<JSON>"}`
-  instead. A callback envelope with a `file` member fails with a read
-  error, because no file exists at the callback operation's path.
-- An `Invoke` with this serdes for both payload and result uses one path
-  for both. A result with a `file` member reads the payload file.
 
 ## v1.0.0
 

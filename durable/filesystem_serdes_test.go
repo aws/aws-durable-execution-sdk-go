@@ -430,6 +430,20 @@ func TestFileSystemSerdesUnmarshalEmptyEnvelope(t *testing.T) {
 	}
 }
 
+func TestFileSystemSerdesUnmarshalRejectsNonEnvelope(t *testing.T) {
+	// Marshal never writes an object with neither a data nor a file
+	// member. Such an object comes from outside the SDK, for example as
+	// an Invoke result, and Unmarshal fails on it instead of returning
+	// the zero value, as the JavaScript SDK does.
+	s := NewFileSystemSerdes(t.TempDir())
+	for _, data := range []string{`{}`, `{"rows":10}`, `{"preview":{"id":1}}`} {
+		var output map[string]any
+		if err := s.Unmarshal(context.Background(), testOpContext, []byte(data), &output); err == nil {
+			t.Errorf("Unmarshal(%s) = %v with no error, want an error", data, output)
+		}
+	}
+}
+
 // tempFilesUnder returns every file under root whose name ends with the
 // temporary-write suffix.
 func tempFilesUnder(t *testing.T, root string) []string {
